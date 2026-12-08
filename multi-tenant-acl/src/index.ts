@@ -24,14 +24,22 @@ try {
     process.exit(1);
 }
 
+const db = createDb(config.databaseUrl);
+
 const server = buildServer({
-    db: createDb(config.databaseUrl),
+    db,
     spicedb: createSpiceDb(createSpiceDbTransport(config.spicedb)),
     jwksUri: config.jwksUri,
     issuer: config.issuer,
     audience: config.audience,
     port: config.port,
     allowHTTP1: config.allowHTTP1,
+});
+
+// The pool is closed after the server has drained its requests, so no handler loses its
+// connection mid-query; without this the open connections keep the process alive after SIGTERM.
+server.onShutdown("database", async () => {
+    await db.$client.end();
 });
 
 server.on("start", () => console.log("taskboard starting"));

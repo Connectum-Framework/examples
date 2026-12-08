@@ -93,7 +93,12 @@ async function main(): Promise<void> {
     let organizationId = "";
     for (;;) {
         try {
-            const { result } = await organizations.listOrganizations({});
+            // The call gets only the time that is left: a Zitadel that accepts the request and
+            // never answers would otherwise hold this await past the deadline checked below.
+            const { result } = await organizations.listOrganizations(
+                {},
+                { timeoutMs: Math.max(1, deadline - Date.now()) },
+            );
             const first = result[0];
             if (first === undefined) {
                 throw new Error("Zitadel has no organization yet");
