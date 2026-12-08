@@ -51,7 +51,13 @@ export const TEAM_MEMBER_SUBJECT_RELATION = Relation.member;
  */
 const OBJECT_ID_PATTERN = /^[a-zA-Z0-9/_|\-=+]+$/;
 
+/**
+ * The same proto field carries `max_bytes: 1024`. The alphabet is ASCII, so the
+ * string length is the byte length.
+ */
+const OBJECT_ID_MAX_LENGTH = 1024;
+
 /** True when `id` can be used as a SpiceDB object id. */
 export function isValidObjectId(id: string): boolean {
-    return OBJECT_ID_PATTERN.test(id);
+    return id.length <= OBJECT_ID_MAX_LENGTH && OBJECT_ID_PATTERN.test(id);
 }

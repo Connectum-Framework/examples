@@ -388,6 +388,12 @@ describe("createAclInterceptor", () => {
             },
             { name: "a wildcard id", call: (c) => c.tasks.getTask({ task: ref(ObjectType.TASK, "*") }) },
             {
+                // SpiceDB refuses an object id over 1024 bytes; without this bound the call
+                // would reach it and come back as INTERNAL.
+                name: "an id one byte over SpiceDB's 1024-byte limit",
+                call: (c) => c.tasks.getTask({ task: ref(ObjectType.TASK, "a".repeat(1025)) }),
+            },
+            {
                 name: "a task where only a project is allowed",
                 call: (c) => c.projects.getProject({ project: ref(ObjectType.TASK, "t1") }),
             },
@@ -405,6 +411,14 @@ describe("createAclInterceptor", () => {
                 assert.deepEqual(client.reached.calls, []);
             });
         }
+
+        it("accepts an id of exactly 1024 bytes and asks SpiceDB about it", async () => {
+            const { spicedb, checks } = fakeSpiceDb(() => "yes");
+            const { tasks, reached } = app(createAclInterceptor({ spicedb, services: BUSINESS_SERVICES }));
+            await as(() => tasks.getTask({ task: ref(ObjectType.TASK, "a".repeat(1024)) }));
+            assert.deepEqual(reached.calls, ["getTask"]);
+            assert.equal(checks.length, 1);
+        });
 
         it("accepts either a project or a task as the parent of a new task", async () => {
             const { spicedb, checks } = fakeSpiceDb(() => "yes");
