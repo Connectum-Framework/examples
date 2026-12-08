@@ -1,0 +1,216 @@
+desc: Revocation takes effect immediately - the next request after the revoke is decided without the grant
+# gRPC codes: OK 0, NOT_FOUND 5, PERMISSION_DENIED 7.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+            carol: steps.tokens.carol.bearer
+            carolId: steps.tokens.carol.sub
+            dave: steps.tokens.dave.bearer
+            daveId: steps.tokens.dave.sub
+
+    org:
+        desc: alice creates the organization
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Revocation }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ bobId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    carol_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ carolId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    dave_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ daveId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    project:
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Roadmap }
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+    task:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Top }
+        bind:
+            taskId: current.res.message.task.id
+        test: current.res.status == 0
+    deep_task:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, title: Deep }
+        bind:
+            deepTask: current.res.message.task.id
+        test: current.res.status == 0
+    bob_full:
+        desc: bob holds FULL on the task, so he can revoke what others hold
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_FULL },
+                    }
+        test: current.res.status == 0
+    carol_read:
+        desc: carol holds READ on the task
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ carolId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+
+    # -- Scenario: revoke then read ------------------------------------------------------------------
+    reads_before:
+        desc: carol reads the task
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 0
+    revoke:
+        desc: The FULL holder revokes carol's grant
+        app:
+            taskboard.v1.AccessService/RevokeAccess:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ carolId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    reads_right_after:
+        desc: carol reads the task right after
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 5
+    lists_right_after:
+        desc: The task is gone from carol's accessible tasks as well
+        app:
+            taskboard.v1.TaskService/ListAccessibleTasks:
+                headers: { authorization: "{{ carol }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" } }
+        test: current.res.status == 0 && len(current.res.message.tasks) == 0
+    grant_gone:
+        desc: The grant is no longer listed
+        app:
+            taskboard.v1.AccessService/ListGrants:
+                headers: { authorization: "{{ alice }}" }
+                message: { object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: |
+            current.res.status == 0
+            && !any(current.res.message.grants, {#.subject.user_id == carolId})
+            && any(current.res.message.grants, {#.subject.user_id == bobId})
+
+    # -- A revoke of a nested grant on an ancestor reaches the descendants at once --------------------
+    dave_nested:
+        desc: dave holds READ on the project, with include_nested
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" },
+                        grant: { subject: { user_id: "{{ daveId }}" }, level: ACCESS_LEVEL_READ, include_nested: true },
+                    }
+        test: current.res.status == 0
+    nested_reads_before:
+        desc: dave reads the task two levels below the project
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ dave }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ deepTask }}" } }
+        test: current.res.status == 0
+    nested_revoke:
+        desc: alice revokes the nested grant
+        app:
+            taskboard.v1.AccessService/RevokeAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" },
+                        grant: { subject: { user_id: "{{ daveId }}" }, level: ACCESS_LEVEL_READ, include_nested: true },
+                    }
+        test: current.res.status == 0
+    nested_reads_after:
+        desc: The descendant is hidden from dave at once
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ dave }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ deepTask }}" } }
+        test: current.res.status == 5
+    nested_project_after:
+        desc: And the project itself
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ dave }}" }
+                message: { project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" } }
+        test: current.res.status == 5
+
+    # -- Revoking the revoker's own grant ---------------------------------------------------------------
+    revoke_own_full:
+        desc: bob revokes his own FULL grant
+        app:
+            taskboard.v1.AccessService/RevokeAccess:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_FULL },
+                    }
+        test: current.res.status == 0
+    revoker_locked_out:
+        desc: bob has no access to the task from the next request on
+        app:
+            taskboard.v1.AccessService/ListGrants:
+                headers: { authorization: "{{ bob }}" }
+                message: { object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 5

@@ -1,0 +1,190 @@
+desc: Organization owner is protected - nobody removes or demotes the owner, and the owner role cannot be handed out
+# gRPC codes: OK 0, INVALID_ARGUMENT 3, FAILED_PRECONDITION 9. Role numbers: MEMBER 1, ADMIN 2, OWNER 3.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            aliceId: steps.tokens.alice.sub
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+            carol: steps.tokens.carol.bearer
+            carolId: steps.tokens.carol.sub
+
+    org:
+        desc: alice creates the organization and becomes its owner
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Owner protection }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_admin:
+        desc: alice adds bob as the second admin
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ bobId }}"
+                    role: ORGANIZATION_ROLE_ADMIN
+        test: current.res.status == 0
+    project:
+        desc: alice creates a project
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    name: Roadmap
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+
+    # -- Scenario: owner is listed as owner --------------------------------------------
+    owner_listed:
+        desc: An admin lists the members; the creator is listed with the owner role
+        app:
+            taskboard.v1.OrganizationService/ListMembers:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+        test: |
+            current.res.status == 0
+            && len(current.res.message.members) == 2
+            && filter(current.res.message.members, {#.user_id == aliceId})[0].role == 3
+            && filter(current.res.message.members, {#.user_id == bobId})[0].role == 2
+    owner_sees_org:
+        desc: The owner is a member for the organization list too
+        app:
+            taskboard.v1.OrganizationService/ListMyOrganizations:
+                headers: { authorization: "{{ alice }}" }
+                message: {}
+        test: current.res.status == 0 && any(current.res.message.organizations, {#.id == orgId})
+
+    # -- Scenario: admin tries to remove the owner -------------------------------------
+    admin_removes_owner:
+        desc: The second admin removes the owner
+        app:
+            taskboard.v1.OrganizationService/RemoveMember:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ aliceId }}"
+        test: current.res.status == 9
+    admin_demotes_owner:
+        desc: The second admin sets the owner's role to member
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ aliceId }}"
+                    role: ORGANIZATION_ROLE_MEMBER
+        test: current.res.status == 9
+    admin_sets_owner_admin:
+        desc: Even a role change that keeps admin rights is refused for the owner
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ aliceId }}"
+                    role: ORGANIZATION_ROLE_ADMIN
+        test: current.res.status == 9
+    owner_removes_self:
+        desc: The owner cannot remove themself either
+        app:
+            taskboard.v1.OrganizationService/RemoveMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ aliceId }}"
+        test: current.res.status == 9
+    owner_keeps_role:
+        desc: The owner is still listed as owner
+        app:
+            taskboard.v1.OrganizationService/ListMembers:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+        test: |
+            current.res.status == 0
+            && filter(current.res.message.members, {#.user_id == aliceId})[0].role == 3
+    owner_keeps_access:
+        desc: alice keeps full access - she changes the project
+        app:
+            taskboard.v1.ProjectService/UpdateProject:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }
+                    name: Still hers
+        test: current.res.status == 0 && current.res.message.project.name == "Still hers"
+    owner_manages_members:
+        desc: alice still manages members - she removes the second admin
+        app:
+            taskboard.v1.OrganizationService/RemoveMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ bobId }}"
+        test: current.res.status == 0
+
+    # -- Scenario: owner role cannot be granted ------------------------------------------
+    bob_back_as_admin:
+        desc: alice adds bob as an admin again
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ bobId }}"
+                    role: ORGANIZATION_ROLE_ADMIN
+        test: current.res.status == 0
+    admin_adds_owner:
+        desc: An admin adds a member with the owner role
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ carolId }}"
+                    role: ORGANIZATION_ROLE_OWNER
+        test: current.res.status == 3
+    owner_adds_owner:
+        desc: The owner cannot hand out the owner role either
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ bobId }}"
+                    role: ORGANIZATION_ROLE_OWNER
+        test: current.res.status == 3
+    no_role:
+        desc: A call without a role is refused, so a repeat cannot demote anybody by accident
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ bobId }}"
+        test: current.res.status == 3
+    nothing_granted:
+        desc: carol was not added by the refused call, and bob is still an admin, not an owner
+        app:
+            taskboard.v1.OrganizationService/ListMembers:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+        test: |
+            current.res.status == 0
+            && len(current.res.message.members) == 2
+            && filter(current.res.message.members, {#.user_id == bobId})[0].role == 2
+            && !any(current.res.message.members, {#.user_id == carolId})

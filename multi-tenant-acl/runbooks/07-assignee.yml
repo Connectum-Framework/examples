@@ -1,0 +1,204 @@
+desc: Assignee - must be able to read the task, and is a record that never gives access
+# gRPC codes: OK 0, PERMISSION_DENIED 7, NOT_FOUND 5, FAILED_PRECONDITION 9.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+            carol: steps.tokens.carol.bearer
+            carolId: steps.tokens.carol.sub
+            dave: steps.tokens.dave.bearer
+            daveId: steps.tokens.dave.sub
+            erin: steps.tokens.erin.bearer
+            erinId: steps.tokens.erin.sub
+
+    org:
+        desc: alice creates the organization
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Assignee }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ bobId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    carol_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ carolId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    dave_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ daveId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    erin_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ erinId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    project:
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Roadmap }
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+    task:
+        desc: The task under test
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Hand it over }
+        bind:
+            taskId: current.res.message.task.id
+        test: current.res.status == 0
+    bob_work:
+        desc: bob holds WORK on the task
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_WORK },
+                    }
+        test: current.res.status == 0
+    dave_read:
+        desc: dave holds READ on the task, and nothing else
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ daveId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    erin_full:
+        desc: erin holds FULL on the task, so she can read it after dave loses access
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ erinId }}" }, level: ACCESS_LEVEL_FULL },
+                    }
+        test: current.res.status == 0
+
+    # -- Scenario: assign to a member without access ------------------------------------------
+    assign_blind_member:
+        desc: The WORK holder assigns the task to carol, who cannot read it
+        app:
+            taskboard.v1.TaskService/Assign:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, assignee: "{{ carolId }}" }
+        test: current.res.status == 9
+    assignee_unchanged:
+        desc: The assignee is unchanged
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 0 && current.res.message.task.assignee == ""
+    assign_stranger_id:
+        desc: A user id that belongs to nobody in this organization cannot be assigned either
+        app:
+            taskboard.v1.TaskService/Assign:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, assignee: "nobody-at-all" }
+        test: current.res.status == 9
+
+    # -- Scenario: assignee is a record, not a grant ----------------------------------------------
+    assign_reader:
+        desc: The WORK holder assigns the task to dave, who can read it
+        app:
+            taskboard.v1.TaskService/Assign:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, assignee: "{{ daveId }}" }
+        test: current.res.status == 0 && current.res.message.task.assignee == daveId
+    assignee_cannot_work:
+        desc: Being the assignee adds nothing - dave still cannot set the status
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ dave }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, status: TASK_STATUS_DONE }
+        test: current.res.status == 7
+    revoke_dave:
+        desc: The FULL holder revokes dave's READ grant
+        app:
+            taskboard.v1.AccessService/RevokeAccess:
+                headers: { authorization: "{{ erin }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ daveId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    assignee_reads_after:
+        desc: The assignee, with no grant left, reads the task and gets NOT_FOUND
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ dave }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 5
+    assignee_lists_after:
+        desc: The task is not in the assignee's accessible tasks
+        app:
+            taskboard.v1.TaskService/ListAccessibleTasks:
+                headers: { authorization: "{{ dave }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" } }
+        test: current.res.status == 0 && len(current.res.message.tasks) == 0
+    record_stays:
+        desc: The FULL holder still sees the same assignee
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ erin }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 0 && current.res.message.task.assignee == daveId
+
+    # -- Clearing the assignee -----------------------------------------------------------------------
+    clear_assignee:
+        desc: An empty assignee clears the field
+        app:
+            taskboard.v1.TaskService/Assign:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, assignee: "" }
+        test: current.res.status == 0 && current.res.message.task.assignee == ""

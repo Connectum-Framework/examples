@@ -1,0 +1,92 @@
+// Access model of the task board.
+//
+// Tenant = organization. Identity comes from the identity provider; everything
+// else (membership, teams, grants, parent links) is a relationship in this graph.
+//
+// Rules of the model:
+//  - Arrows point at permissions, never at relations: SpiceDB warns
+//    (arrow-references-relation) and a later relation change would silently
+//    alter what the arrow reaches.
+//  - Every permission is intersected with `organization->is_member`. The tenant
+//    boundary therefore holds inside the model itself: a grant that outlives a
+//    removed member, or a team from another organization, grants nothing.
+
+definition user {}
+
+definition organization {
+    // The creator. Written once by CreateOrganization; the service refuses to
+    // remove it or change its role.
+    relation owner: user
+    relation admin: user
+    relation member: user
+
+    permission is_admin = owner + admin
+    permission is_member = owner + member + admin
+}
+
+definition team {
+    relation organization: organization
+    relation member: user
+}
+
+// A project is the root of a task tree.
+//
+// Each access level has two relations. `<level>` applies to this object only.
+// `<level>_tree` applies to this object and to every descendant at any depth.
+// `t_<level>` is what the object receives from nested grants.
+definition project {
+    relation organization: organization
+
+    relation viewer: user | team#member
+    relation worker: user | team#member
+    relation worker_plus: user | team#member
+    relation editor: user | team#member
+
+    relation viewer_tree: user | team#member
+    relation worker_tree: user | team#member
+    relation worker_plus_tree: user | team#member
+    relation editor_tree: user | team#member
+
+    permission t_viewer = viewer_tree
+    permission t_worker = worker_tree
+    permission t_worker_plus = worker_plus_tree
+    permission t_editor = editor_tree
+
+    // Edit, delete, manage access.
+    permission full = (editor + t_editor + organization->is_admin) & organization->is_member
+    // FULL that reaches the subtree: only this may hand out nested grants.
+    permission full_nested = (t_editor + organization->is_admin) & organization->is_member
+    // Create child tasks.
+    permission create_child = (worker_plus + t_worker_plus + full) & organization->is_member
+    // Change status and assignee.
+    permission work = (worker + t_worker + create_child) & organization->is_member
+    // Read.
+    permission view = (viewer + t_viewer + work) & organization->is_member
+}
+
+// A task sits under a project or under another task.
+definition task {
+    relation organization: organization
+    relation parent: project | task
+
+    relation viewer: user | team#member
+    relation worker: user | team#member
+    relation worker_plus: user | team#member
+    relation editor: user | team#member
+
+    relation viewer_tree: user | team#member
+    relation worker_tree: user | team#member
+    relation worker_plus_tree: user | team#member
+    relation editor_tree: user | team#member
+
+    permission t_viewer = viewer_tree + parent->t_viewer
+    permission t_worker = worker_tree + parent->t_worker
+    permission t_worker_plus = worker_plus_tree + parent->t_worker_plus
+    permission t_editor = editor_tree + parent->t_editor
+
+    permission full = (editor + t_editor + organization->is_admin) & organization->is_member
+    permission full_nested = (t_editor + organization->is_admin) & organization->is_member
+    permission create_child = (worker_plus + t_worker_plus + full) & organization->is_member
+    permission work = (worker + t_worker + create_child) & organization->is_member
+    permission view = (viewer + t_viewer + work) & organization->is_member
+}

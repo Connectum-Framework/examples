@@ -1,0 +1,21 @@
+desc: Claims of an access token, read from its payload without checking the signature
+# Included, never run on its own. The service verifies the signature; this only
+# shows what the token says, so a scenario can state which audience it carries.
+vars:
+    token: ""
+steps:
+    decode:
+        exec:
+            command: |
+                payload=$(printf '%s' "$TOKEN" | cut -d. -f2 | tr '_-' '/+')
+                case $(( $(printf '%s' "$payload" | wc -c) % 4 )) in
+                  2) payload="$payload==" ;;
+                  3) payload="$payload=" ;;
+                esac
+                printf '%s' "$payload" | base64 -d
+            env:
+                TOKEN: "{{ vars.token }}"
+        test: current.exit_code == 0
+    out:
+        bind:
+            claims: fromJSON(steps.decode.stdout)

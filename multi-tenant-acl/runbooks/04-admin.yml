@@ -1,0 +1,289 @@
+desc: Organization admin has full access - and only an admin creates projects and manages members and teams
+# gRPC codes: OK 0, PERMISSION_DENIED 7, NOT_FOUND 5.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+            carol: steps.tokens.carol.bearer
+            carolId: steps.tokens.carol.sub
+            dave: steps.tokens.dave.bearer
+            daveId: steps.tokens.dave.sub
+
+    org:
+        desc: alice creates the organization
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Admin rights }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_admin:
+        desc: alice makes bob an admin
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ bobId }}"
+                    role: ORGANIZATION_ROLE_ADMIN
+        test: current.res.status == 0
+    carol_member:
+        desc: alice adds carol as a plain member
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ carolId }}"
+                    role: ORGANIZATION_ROLE_MEMBER
+        test: current.res.status == 0
+    members_listed:
+        desc: The member list shows the admin and the member with their roles
+        app:
+            taskboard.v1.OrganizationService/ListMembers:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+        test: |
+            current.res.status == 0
+            && filter(current.res.message.members, {#.user_id == bobId})[0].role == 2
+            && filter(current.res.message.members, {#.user_id == carolId})[0].role == 1
+
+    # -- Scenario: admin creates a project ---------------------------------------------
+    admin_creates_project:
+        desc: The admin bob creates a project
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    name: Admin project
+                    description: made by bob
+        bind:
+            adminProject: current.res.message.project.id
+        test: |
+            current.res.status == 0
+            && current.res.message.project.name == "Admin project"
+            && current.res.message.project.organization_id == orgId
+    admin_updates_project:
+        desc: The admin updates the project he created
+        app:
+            taskboard.v1.ProjectService/UpdateProject:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    project: { type: OBJECT_TYPE_PROJECT, id: "{{ adminProject }}" }
+                    name: Renamed
+                    description: renamed by bob
+        test: current.res.status == 0 && current.res.message.project.name == "Renamed"
+    admin_deletes_project:
+        desc: The admin deletes the project
+        app:
+            taskboard.v1.ProjectService/DeleteProject:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    project: { type: OBJECT_TYPE_PROJECT, id: "{{ adminProject }}" }
+        test: current.res.status == 0
+    deleted_project_is_gone:
+        desc: The deleted project is gone for everybody
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    project: { type: OBJECT_TYPE_PROJECT, id: "{{ adminProject }}" }
+        test: current.res.status == 5
+
+    # -- Scenario: non-admin creates a project -----------------------------------------
+    member_creates_project:
+        desc: A member who is not an admin creates a project
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ carol }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    name: Not allowed
+        test: current.res.status == 7
+    member_adds_member:
+        desc: A plain member cannot add members
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ carol }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ daveId }}"
+                    role: ORGANIZATION_ROLE_MEMBER
+        test: current.res.status == 7
+    member_removes_member:
+        desc: A plain member cannot remove members
+        app:
+            taskboard.v1.OrganizationService/RemoveMember:
+                headers: { authorization: "{{ carol }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ bobId }}"
+        test: current.res.status == 7
+    member_creates_team:
+        desc: A plain member cannot create teams
+        app:
+            taskboard.v1.TeamService/CreateTeam:
+                headers: { authorization: "{{ carol }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    name: Not allowed
+        test: current.res.status == 7
+
+    # -- Full access of the admin to everything below ------------------------------------
+    project:
+        desc: alice creates a project
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    name: Roadmap
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+    task_1:
+        desc: alice creates a task under the project
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }
+                    title: Level one
+        bind:
+            task1: current.res.message.task.id
+        test: current.res.status == 0
+    task_2:
+        desc: alice creates a task under that task
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    parent: { type: OBJECT_TYPE_TASK, id: "{{ task1 }}" }
+                    title: Level two
+        bind:
+            task2: current.res.message.task.id
+        test: current.res.status == 0
+    admin_reads_descendant:
+        desc: The admin reads the deep task of a project he holds no grant on
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    task: { type: OBJECT_TYPE_TASK, id: "{{ task2 }}" }
+        test: current.res.status == 0 && current.res.message.task.title == "Level two"
+    admin_sets_status:
+        desc: The admin changes the status of the deep task
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    task: { type: OBJECT_TYPE_TASK, id: "{{ task2 }}" }
+                    status: TASK_STATUS_IN_PROGRESS
+        test: current.res.status == 0 && current.res.message.task.status == 2
+    admin_edits_task:
+        desc: The admin edits the deep task
+        app:
+            taskboard.v1.TaskService/UpdateTask:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    task: { type: OBJECT_TYPE_TASK, id: "{{ task2 }}" }
+                    title: Edited by the admin
+        test: current.res.status == 0 && current.res.message.task.title == "Edited by the admin"
+    admin_creates_child:
+        desc: The admin creates a child of the deep task
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    parent: { type: OBJECT_TYPE_TASK, id: "{{ task2 }}" }
+                    title: Level three
+        bind:
+            task3: current.res.message.task.id
+        test: current.res.status == 0 && current.res.message.task.parent_task_id == task2
+    admin_lists_all:
+        desc: The admin lists every task of the organization
+        app:
+            taskboard.v1.TaskService/ListAccessibleTasks:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+        test: |
+            current.res.status == 0
+            && len(current.res.message.tasks) == 3
+            && all([task1, task2, task3], {# in map(current.res.message.tasks, {#.id})})
+    admin_grants:
+        desc: The admin manages access on a project he holds no grant on
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }
+                    grant: { subject: { user_id: "{{ carolId }}" }, level: ACCESS_LEVEL_READ, include_nested: true }
+        test: current.res.status == 0
+    admin_creates_team:
+        desc: The admin creates a team
+        app:
+            taskboard.v1.TeamService/CreateTeam:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    name: Crew
+        bind:
+            teamId: current.res.message.team.id
+        test: current.res.status == 0
+    admin_fills_team:
+        desc: The admin puts a member into the team
+        app:
+            taskboard.v1.TeamService/AddTeamMember:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    team_id: "{{ teamId }}"
+                    user_id: "{{ carolId }}"
+        test: current.res.status == 0
+    admin_deletes_task:
+        desc: The admin deletes a task he did not create, with the subtree under it
+        app:
+            taskboard.v1.TaskService/DeleteTask:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    task: { type: OBJECT_TYPE_TASK, id: "{{ task1 }}" }
+        test: current.res.status == 0
+    admin_adds_member:
+        desc: The admin adds a member
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ daveId }}"
+                    role: ORGANIZATION_ROLE_MEMBER
+        test: current.res.status == 0
+    admin_removes_member:
+        desc: The admin removes a member
+        app:
+            taskboard.v1.OrganizationService/RemoveMember:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ daveId }}"
+        test: current.res.status == 0
+    removed_member_is_out:
+        desc: The removed member no longer reaches the organization
+        app:
+            taskboard.v1.ProjectService/ListProjects:
+                headers: { authorization: "{{ dave }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+        test: current.res.status == 0 && len(current.res.message.projects) == 0

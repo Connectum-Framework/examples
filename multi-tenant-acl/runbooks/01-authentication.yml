@@ -1,0 +1,106 @@
+desc: Authenticated calls only - health stays open, business calls need a token for the configured audience
+# gRPC codes: OK 0, UNAUTHENTICATED 16.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    health_without_token:
+        desc: Health/Check without a token answers SERVING
+        app:
+            grpc.health.v1.Health/Check:
+                message: {}
+        test: current.res.status == 0 && current.res.message.status == 1
+
+    # The gRPC runner finds every method through server reflection, and it does so without
+    # credentials: no step below could start if reflection needed a token.
+
+    tokens:
+        include: lib/tokens.yml
+    wrong_audience_token:
+        desc: A token signed by Zitadel but issued without the project audience
+        include:
+            path: lib/token.yml
+            vars: { user: alice, withProjectAudience: false }
+    wrong_audience_claims:
+        include:
+            path: lib/claims.yml
+            vars:
+                token: "{{ steps.wrong_audience_token.raw }}"
+    right_audience_claims:
+        include:
+            path: lib/claims.yml
+            vars:
+                token: "{{ steps.tokens.alice.raw }}"
+    audiences:
+        desc: Name the audience of both tokens in the report
+        bind:
+            projectId: steps.wrong_audience_token.projectId
+            wrongAud: steps.wrong_audience_claims.claims.aud
+            rightAud: steps.right_audience_claims.claims.aud
+    show_audiences:
+        dump: '{"accepted audience (project id)": projectId, "aud of the wrong token": wrongAud, "aud of the right token": rightAud}'
+        test: |
+            len(wrongAud) > 0
+            && !(projectId in wrongAud)
+            && projectId in rightAud
+
+    organization_without_token:
+        desc: OrganizationService without a token
+        app:
+            taskboard.v1.OrganizationService/ListMyOrganizations:
+                message: {}
+        test: current.res.status == 16
+    team_without_token:
+        desc: TeamService without a token
+        app:
+            taskboard.v1.TeamService/ListTeams:
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "00000000-0000-4000-8000-000000000001" }
+        test: current.res.status == 16
+    project_without_token:
+        desc: ProjectService without a token
+        app:
+            taskboard.v1.ProjectService/ListProjects:
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "00000000-0000-4000-8000-000000000001" }
+        test: current.res.status == 16
+    task_without_token:
+        desc: TaskService without a token
+        app:
+            taskboard.v1.TaskService/GetTask:
+                message:
+                    task: { type: OBJECT_TYPE_TASK, id: "00000000-0000-4000-8000-000000000001" }
+        test: current.res.status == 16
+    access_without_token:
+        desc: AccessService without a token
+        app:
+            taskboard.v1.AccessService/ListGrants:
+                message:
+                    object: { type: OBJECT_TYPE_TASK, id: "00000000-0000-4000-8000-000000000001" }
+        test: current.res.status == 16
+
+    garbage_token:
+        desc: A header that is not a JWT at all
+        app:
+            taskboard.v1.OrganizationService/ListMyOrganizations:
+                headers:
+                    authorization: Bearer not-a-token
+                message: {}
+        test: current.res.status == 16
+    wrong_audience:
+        desc: The token with the wrong audience is refused
+        app:
+            taskboard.v1.OrganizationService/ListMyOrganizations:
+                headers:
+                    authorization: "{{ steps.wrong_audience_token.bearer }}"
+                message: {}
+        test: current.res.status == 16
+    right_audience:
+        desc: Control - the token for the project audience is accepted, so the refusal above is about the audience
+        app:
+            taskboard.v1.OrganizationService/ListMyOrganizations:
+                headers:
+                    authorization: "{{ steps.tokens.alice.bearer }}"
+                message: {}
+        test: current.res.status == 0
