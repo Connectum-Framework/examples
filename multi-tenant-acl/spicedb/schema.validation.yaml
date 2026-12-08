@@ -75,7 +75,7 @@ assertions:
 
         # A local grant on a project applies to the project only.
         - project:p1#view@user:carol
-        # A nested grant on a project reaches every descendant at any depth.
+        # A nested grant on a project reaches every descendant (the API allows 5 levels of tasks).
         - project:p1#view@user:gina
         - task:t1#view@user:gina
         - task:t2#view@user:gina

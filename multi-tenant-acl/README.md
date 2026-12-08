@@ -25,8 +25,11 @@ against the running stack. The stack holds demo secrets only and is meant for a 
 
 ## Domain
 
-Organization → Project → Task. Tasks form a tree of any depth: a task sits under a
-project or under another task. Teams belong to an organization.
+Organization → Project → Task. Tasks form a tree of up to five levels: a task sits under a
+project (level 1) or under another task. `CreateTask` under a level-5 task answers
+`FAILED_PRECONDITION`. The limit keeps every inherited permission check far below SpiceDB's
+`dispatch-max-depth` (default 50; a `view` through a project grant fails at level 45) and
+is about what a task board can show. Teams belong to an organization.
 
 | Service               | RPCs                                                                                                              |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -103,8 +106,8 @@ The schema is `spicedb/schema.zed`. Each grant has a level and two flags.
 
 - `can_add_children` is valid only with `WORK`. `READ` or `FULL` with it answers
   `INVALID_ARGUMENT`: `READ` cannot create children and `FULL` already can.
-- `include_nested` makes the grant apply to the object and to every descendant at any
-  depth. Without it the grant applies to the object only.
+- `include_nested` makes the grant apply to the object and to every descendant (at most
+  five levels). Without it the grant applies to the object only.
 - The API maps a grant to exactly one relation (`viewer`, `worker`, `worker_plus`,
   `editor`, and the `_tree` twin of each) in `src/acl/levels.ts`.
 
@@ -387,6 +390,7 @@ matter. Shared steps (tokens from Zitadel) are in `runbooks/lib/`.
 | `14-idempotent-grant`     | A repeated grant is stored once; revoking a missing grant succeeds                                              |
 | `15-subtree-delete`       | Descendants go with their parent and grants on them stop working                                                |
 | `16-id-token-refused`     | An ID token is refused; the access token of the same request is accepted                                        |
+| `17-task-depth`           | Five levels of tasks are accepted, a sixth answers `FAILED_PRECONDITION`; the access check still comes first    |
 | `outage`                  | With SpiceDB down every decision answers `UNAVAILABLE`; none comes from a cache or a default                    |
 
 `outage.yml` is in the runn glob but skips itself unless `OUTAGE_PHASE` is set.

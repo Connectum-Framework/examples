@@ -7,12 +7,13 @@ import "connectum/auth/v1/options.proto";
 import "taskboard/v1/common.proto";
 
 // TaskService manages tasks. A task sits under a project or under another task,
-// to any depth.
+// up to five levels: a task directly under a project is level 1.
 service TaskService {
   option (connectum.auth.v1.service_auth) = {default_policy: "allow"};
 
   // CreateTask creates a task under a project or a task. The caller needs the
   // right to add children there: WORK with the add-children flag, or FULL.
+  // FAILED_PRECONDITION when the new task would be a sixth level.
   rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse) {
     option (acl.v1.method_acl) = {
       check: {

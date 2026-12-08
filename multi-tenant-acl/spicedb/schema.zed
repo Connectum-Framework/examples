@@ -32,7 +32,7 @@ definition team {
 // A project is the root of a task tree.
 //
 // Each access level has two relations. `<level>` applies to this object only.
-// `<level>_tree` applies to this object and to every descendant at any depth.
+// `<level>_tree` applies to this object and to every descendant (the API allows 5 levels of tasks).
 // `t_<level>` is what the object receives from nested grants.
 definition project {
     relation organization: organization

@@ -1,5 +1,5 @@
 /**
- * TaskService: tasks under a project or under another task, to any depth.
+ * TaskService: tasks under a project or under another task, up to {@link MAX_TASK_DEPTH} levels.
  *
  * The declared permission guards every call that names one object. The two lists
  * and the deletion need more: the lists narrow their result through SpiceDB, and
@@ -42,6 +42,17 @@ import {
     toTask,
 } from "./common.ts";
 
+/**
+ * Deepest allowed task level: a task directly under a project is level 1, a sixth level is refused.
+ *
+ * Every parent link costs one step of SpiceDB's dispatch depth (`dispatch-max-depth`, default 50)
+ * when a permission is inherited through the tree. Measured on SpiceDB v1.57.1, `view` through a
+ * `viewer_tree` grant on the project already fails with `max depth exceeded` at level 45, and the
+ * wider permissions (`full`, `work`) need more steps per level. Five levels keep every check far
+ * below that budget and are about what a task board can display.
+ */
+export const MAX_TASK_DEPTH = 5;
+
 /** What the service needs from the outside world. */
 export interface TaskServiceDeps {
     readonly db: Db;
@@ -69,6 +80,25 @@ export function createTaskService(deps: TaskServiceDeps): ServiceDefinition {
         return row && { ...row, parentTaskId: parent.id };
     }
 
+    /**
+     * Level of a new child of the task `parentTaskId`: the length of the chain from that task up
+     * to the project, plus one. Counted from the rows, so no stored value can drift. The chain of
+     * a task never changes after it is created (`parent_task_id` is written only by the insert),
+     * so two creates under the same parent read the same number and cannot jointly pass the limit.
+     */
+    async function levelOfChildOf(parentTaskId: string): Promise<number> {
+        const rows = await db.execute<{ depth: number }>(sql`
+            WITH RECURSIVE chain AS (
+                SELECT id, parent_task_id, 1 AS depth FROM ${tasks} WHERE id = ${parentTaskId}::uuid
+                UNION ALL
+                SELECT up.id, up.parent_task_id, chain.depth + 1
+                FROM ${tasks} AS up JOIN chain ON up.id = chain.parent_task_id
+            )
+            SELECT max(depth)::int AS depth FROM chain
+        `);
+        return (rows[0]?.depth ?? 0) + 1;
+    }
+
     return defineService(TaskService, {
         async createTask(req) {
             const title = requireText(req.title, "title");
@@ -78,6 +108,14 @@ export function createTaskService(deps: TaskServiceDeps): ServiceDefinition {
             const place = await placeUnder(parent);
             if (place === undefined) {
                 throw new ConnectError(`${parent.type} not found`, Code.NotFound);
+            }
+            // After the access check (the interceptor) and before any write.
+            const level = parent.type === SchemaType.project ? 1 : await levelOfChildOf(parent.id);
+            if (level > MAX_TASK_DEPTH) {
+                throw new ConnectError(
+                    `tasks can be nested at most ${MAX_TASK_DEPTH} levels under a project`,
+                    Code.FailedPrecondition,
+                );
             }
 
             const id = randomUUID();
