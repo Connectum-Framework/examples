@@ -270,3 +270,10 @@ steps:
                 headers: { authorization: "{{ dave }}" }
                 message: { project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectOne }}" } }
         test: current.res.status == 0
+
+    # -- Hand the ids to the relationship check ------------------------------------------------------------------------
+    remember_ids:
+        desc: Keep the ids for `scripts/subtree-relationships-check.sh`, which asks SpiceDB itself whether any relationship of a deleted object is left. Ids only, no tokens.
+        dump:
+            expr: '{"deleted": ["task:" + parentTask, "task:" + childTask, "task:" + grandchildTask, "task:" + loneTask, "project:" + projectTwo], "survivor": "project:" + projectOne}'
+            out: /state/subtree-delete.json

@@ -79,6 +79,12 @@ jobs:
         # again. `-T` and the closed stdin: no TTY in CI, and runn must not wait on one.
         run: docker compose --profile test run --rm --no-deps -T runn </dev/null
 
+      - name: Relationships of a deleted subtree
+        # Runbook 15 wrote the ids it deleted to the state volume. The API cannot show that
+        # the grants went with them, so this asks SpiceDB itself; it needs the stack, and
+        # the runbooks must have run.
+        run: scripts/subtree-relationships-check.sh
+
       - name: Outage scenario
         run: scripts/outage-check.sh
 

@@ -323,6 +323,15 @@ docker compose --profile test run --rm --no-deps -T runn
 again with new secrets. `-T` and a closed stdin keep runn from waiting on a terminal; in
 CI add `</dev/null`.
 
+Check that deleting a subtree removed its grants from SpiceDB. The API cannot show it: a
+deleted object answers NOT_FOUND either way. Runbook 15 writes the ids it deleted to the state
+volume, and the script reads the relationships of each id with `zed`, expecting none, and of a
+surviving project as a control:
+
+```bash
+scripts/subtree-relationships-check.sh
+```
+
 Run the outage scenario. It stops and starts SpiceDB, which a runn container cannot do,
 so a script drives it:
 
