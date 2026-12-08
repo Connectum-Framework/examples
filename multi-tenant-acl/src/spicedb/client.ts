@@ -94,7 +94,7 @@ export interface RelationshipQuery {
 export interface SpiceDb {
     /** True when the subject has the permission. A conditional answer counts as no: the schema has no caveats. */
     check(item: CheckItem): Promise<boolean>;
-    /** One answer per item, in the order of `items`. */
+    /** One answer per item, in the order of `items`; a list over SpiceDB's per-request limit is split and read at one revision. */
     checkBulk(items: readonly CheckItem[]): Promise<boolean[]>;
     /** Ids of every resource of `resourceType` on which the subject has `permission`. */
     lookupResources(query: { resourceType: string; permission: string; subject: SubjectRef }): Promise<string[]>;
@@ -141,6 +141,13 @@ export function createSpiceDbTransport(config: SpiceDbConfig): Transport {
         interceptors: [presharedKeyInterceptor(config.presharedKey)],
     });
 }
+
+/**
+ * `CheckBulkPermissions` refuses a request of more than 10 000 items as a whole
+ * (`maxBulkCheckCount` in `internal/services/v1/bulkcheck.go` of SpiceDB v1.57.1), so a
+ * longer list is sent in pieces of this size.
+ */
+const MAX_BULK_CHECK_ITEMS = 10_000;
 
 /** Newest revision: a write that returned is visible to this read. */
 function fullyConsistent() {
@@ -200,37 +207,51 @@ export function createSpiceDb(transport: Transport, options: { timeoutMs?: numbe
         },
 
         async checkBulk(items) {
-            if (items.length === 0) {
-                return [];
-            }
-            const response = await client.checkBulkPermissions(
-                create(CheckBulkPermissionsRequestSchema, {
-                    consistency: fullyConsistent(),
-                    items: items.map((item) =>
-                        create(CheckBulkPermissionsRequestItemSchema, {
-                            resource: objectReference(item.resource),
-                            permission: item.permission,
-                            subject: subjectReference(item.subject),
-                        }),
-                    ),
-                }),
-                callOptions,
-            );
-            if (response.pairs.length !== items.length) {
-                throw new ConnectError(
-                    `SpiceDB answered ${response.pairs.length} of ${items.length} bulk checks`,
-                    Code.Internal,
+            const answers: boolean[] = [];
+            // The first request reads the newest revision; every later one is pinned to the
+            // revision that answered it, so the pieces of one list are one snapshot.
+            let consistency = fullyConsistent();
+            for (let start = 0; start < items.length; start += MAX_BULK_CHECK_ITEMS) {
+                const batch = items.slice(start, start + MAX_BULK_CHECK_ITEMS);
+                const response = await client.checkBulkPermissions(
+                    create(CheckBulkPermissionsRequestSchema, {
+                        consistency,
+                        items: batch.map((item) =>
+                            create(CheckBulkPermissionsRequestItemSchema, {
+                                resource: objectReference(item.resource),
+                                permission: item.permission,
+                                subject: subjectReference(item.subject),
+                            }),
+                        ),
+                    }),
+                    callOptions,
                 );
-            }
-            return response.pairs.map((pair) => {
-                if (pair.response.case === "error") {
-                    throw new ConnectError(`SpiceDB bulk check failed: ${pair.response.value.message}`, Code.Internal);
+                if (response.pairs.length !== batch.length) {
+                    throw new ConnectError(
+                        `SpiceDB answered ${response.pairs.length} of ${batch.length} bulk checks`,
+                        Code.Internal,
+                    );
                 }
-                return (
-                    pair.response.case === "item" &&
-                    pair.response.value.permissionship === CheckPermissionResponse_Permissionship.HAS_PERMISSION
-                );
-            });
+                for (const pair of response.pairs) {
+                    if (pair.response.case === "error") {
+                        throw new ConnectError(
+                            `SpiceDB bulk check failed: ${pair.response.value.message}`,
+                            Code.Internal,
+                        );
+                    }
+                    answers.push(
+                        pair.response.case === "item" &&
+                            pair.response.value.permissionship ===
+                                CheckPermissionResponse_Permissionship.HAS_PERMISSION,
+                    );
+                }
+                if (response.checkedAt !== undefined) {
+                    consistency = create(ConsistencySchema, {
+                        requirement: { case: "atExactSnapshot", value: response.checkedAt },
+                    });
+                }
+            }
+            return answers;
         },
 
         async lookupResources(query) {

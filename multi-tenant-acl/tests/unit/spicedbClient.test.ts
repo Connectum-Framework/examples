@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Interceptor } from "@connectrpc/connect";
-import { createRouterTransport } from "@connectrpc/connect";
+import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
 import { RelationshipUpdate_Operation } from "#gen/vendor/authzed/api/v1/core_pb.ts";
 import type {
     CheckBulkPermissionsRequest,
@@ -85,6 +85,95 @@ describe("SpiceDB client", () => {
         assert.deepEqual(await spicedb.checkBulk([]), []);
         assert.equal(seen.length, 1);
         assert.ok(isFullyConsistent(seen[0] as CheckBulkPermissionsRequest));
+    });
+
+    describe("a bulk list longer than SpiceDB accepts in one request", () => {
+        const LIMIT = 10_000;
+
+        /** A SpiceDB that refuses a request over the limit, as v1.57.1 does, and denies every id divisible by 7. */
+        function limitedSpiceDb(seen: CheckBulkPermissionsRequest[], failOnCall?: number) {
+            return createSpiceDb(
+                createRouterTransport(({ service }) => {
+                    service(PermissionsService, {
+                        checkBulkPermissions(request) {
+                            seen.push(request);
+                            if (request.items.length > LIMIT) {
+                                throw new ConnectError("too many checks", Code.InvalidArgument);
+                            }
+                            return {
+                                checkedAt: { token: `revision-${seen.length}` },
+                                pairs: request.items.map((item) => ({
+                                    request: item,
+                                    response:
+                                        seen.length === failOnCall
+                                            ? {
+                                                  case: "error" as const,
+                                                  value: { code: 13, message: "datastore down" },
+                                              }
+                                            : {
+                                                  case: "item" as const,
+                                                  value: {
+                                                      permissionship:
+                                                          Number(item.resource?.objectId) % 7 === 0 ? NO : HAS,
+                                                  },
+                                              },
+                                })),
+                            };
+                        },
+                    });
+                }),
+            );
+        }
+
+        const itemsOf = (count: number) =>
+            Array.from({ length: count }, (_, id) => ({
+                resource: { type: "task", id: String(id) },
+                permission: "view",
+                subject,
+            }));
+
+        it("splits the list into requests of at most 10 000 and merges the answers in input order", async () => {
+            const seen: CheckBulkPermissionsRequest[] = [];
+            const count = 2 * LIMIT + 5;
+            const answers = await limitedSpiceDb(seen).checkBulk(itemsOf(count));
+            assert.deepEqual(
+                seen.map((request) => request.items.length),
+                [LIMIT, LIMIT, 5],
+            );
+            assert.equal(answers.length, count);
+            // The ids cross the batch borders (9999 | 10000, 19999 | 20000), so a merge in the
+            // wrong order or a repeated batch would flip some of these.
+            assert.deepEqual(
+                answers,
+                Array.from({ length: count }, (_, id) => id % 7 !== 0),
+            );
+        });
+
+        it("reads every piece at the revision the first one answered from", async () => {
+            const seen: CheckBulkPermissionsRequest[] = [];
+            await limitedSpiceDb(seen).checkBulk(itemsOf(LIMIT + 1));
+            assert.ok(isFullyConsistent(seen[0] as CheckBulkPermissionsRequest));
+            const second = seen[1]?.consistency?.requirement;
+            assert.equal(second?.case, "atExactSnapshot");
+            assert.equal(second?.case === "atExactSnapshot" ? second.value.token : undefined, "revision-1");
+        });
+
+        it("sends exactly 10 000 items in one request", async () => {
+            const seen: CheckBulkPermissionsRequest[] = [];
+            await limitedSpiceDb(seen).checkBulk(itemsOf(LIMIT));
+            assert.equal(seen.length, 1);
+        });
+
+        it("fails the whole call with INTERNAL when a later piece reports an error, not a denial", async () => {
+            const seen: CheckBulkPermissionsRequest[] = [];
+            await assert.rejects(
+                limitedSpiceDb(seen, 2).checkBulk(itemsOf(LIMIT + 1)),
+                (error: unknown) =>
+                    error instanceof ConnectError &&
+                    error.code === Code.Internal &&
+                    error.message.includes("datastore down"),
+            );
+        });
     });
 
     it("collects the streamed lookup into ids and drops conditional hits", async () => {
