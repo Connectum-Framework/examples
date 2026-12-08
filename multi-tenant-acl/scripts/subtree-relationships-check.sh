@@ -41,9 +41,11 @@ if [ "${#deleted[@]}" -eq 0 ] || [ -z "${survivor}" ] || [ "${survivor}" = "null
     exit 2
 fi
 
+# `--consistency-full`: zed reads at the revision the database prefers by default, and SpiceDB rounds
+# revisions to a 5 s window, so a read right after the delete can still return the deleted rows.
 zed_read() {
     docker run --rm --network "${project}_default" authzed/zed:v1.2.1 relationship read "$@" \
-        --endpoint spicedb:50051 --token "${key}" --insecure
+        --endpoint spicedb:50051 --token "${key}" --insecure --consistency-full
 }
 
 failed=0

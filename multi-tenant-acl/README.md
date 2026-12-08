@@ -287,6 +287,7 @@ over real gRPC.
 ## Run it
 
 Prerequisites: Docker with Compose, Node.js and pnpm (see `engines` in `package.json`),
+`jq` (only `scripts/subtree-relationships-check.sh` uses it, on the host),
 and network access: `buf generate` fetches `buf.build/authzed/api` from the BSR and the
 Zitadel protos from GitHub.
 
