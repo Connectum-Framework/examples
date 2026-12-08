@@ -43,6 +43,19 @@ function audienceFromFile(path: string, read: (path: string) => string): string 
 }
 
 /**
+ * Checks that `value` is an absolute `http:` or `https:` URL, so a malformed address is
+ * named at startup and not thrown later by the client constructors, outside the
+ * configuration report. The message carries the variable name only: the URL may hold
+ * credentials. `new URL("spicedb:50051")` parses (scheme `spicedb:`), hence the protocol check.
+ */
+function httpUrl(name: string, value: string, problems: string[]): string {
+    if (value !== "" && !(URL.canParse(value) && /^https?:$/.test(new URL(value).protocol))) {
+        problems.push(`${name} is not an http:// or https:// URL`);
+    }
+    return value;
+}
+
+/**
  * Reads the configuration.
  *
  * The audience comes from `ZITADEL_AUDIENCE`, or, when that is unset, from the
@@ -66,8 +79,8 @@ export function configFromEnv(
 
     const databaseUrl = required("DATABASE_URL");
     const issuer = required("ZITADEL_ISSUER");
-    const jwksUri = required("ZITADEL_JWKS_URI");
-    const endpoint = required("SPICEDB_ENDPOINT");
+    const jwksUri = httpUrl("ZITADEL_JWKS_URI", required("ZITADEL_JWKS_URI"), problems);
+    const endpoint = httpUrl("SPICEDB_ENDPOINT", required("SPICEDB_ENDPOINT"), problems);
     const presharedKey = required("SPICEDB_PRESHARED_KEY");
 
     let audience = env.ZITADEL_AUDIENCE ?? "";
@@ -84,8 +97,10 @@ export function configFromEnv(
         }
     }
 
+    // `Number(" ")` is 0, so a blank override would pass the range check and bind an
+    // ephemeral port. Only decimal digits are a port; an unset or empty PORT keeps the default.
     const rawPort = env.PORT ?? "";
-    const port = rawPort === "" ? DEFAULT_PORT : Number(rawPort);
+    const port = rawPort === "" ? DEFAULT_PORT : /^\d+$/.test(rawPort) ? Number(rawPort) : Number.NaN;
     if (!Number.isInteger(port) || port < 0 || port > 65535) {
         problems.push(`PORT "${rawPort}" is not a port number`);
     }

@@ -106,7 +106,46 @@ describe("configFromEnv", () => {
         assert.equal(config.allowHTTP1, true);
     });
 
-    for (const port of ["abc", "-1", "70000", "50.5"]) {
+    it("keeps an explicit PORT 0 (ephemeral port) and the default for an empty PORT", () => {
+        assert.equal(configFromEnv({ ...COMPLETE, PORT: "0" }, neverRead).port, 0);
+        assert.equal(configFromEnv({ ...COMPLETE, PORT: "" }, neverRead).port, 5000);
+    });
+
+    for (const variable of ["ZITADEL_JWKS_URI", "SPICEDB_ENDPOINT"] as const) {
+        for (const value of ["not a url", "spicedb:50051", "ftp://spicedb:50051", "//spicedb:50051"]) {
+            it(`names ${variable} when it is "${value}"`, () => {
+                assert.throws(
+                    () => configFromEnv({ ...COMPLETE, [variable]: value }, neverRead),
+                    (error: Error) => error.message.includes(`${variable} is not an http:// or https:// URL`),
+                );
+            });
+        }
+    }
+
+    it("reports both malformed URLs in one error and never echoes a credential", () => {
+        assert.throws(
+            () =>
+                configFromEnv(
+                    { ...COMPLETE, ZITADEL_JWKS_URI: "https://u:secret-1@", SPICEDB_ENDPOINT: "secret-2:///x" },
+                    neverRead,
+                ),
+            (error: Error) =>
+                error.message.includes("ZITADEL_JWKS_URI is not") &&
+                error.message.includes("SPICEDB_ENDPOINT is not") &&
+                !error.message.includes("secret"),
+        );
+    });
+
+    it("accepts the http:// and https:// URLs the compose file uses", () => {
+        const config = configFromEnv(
+            { ...COMPLETE, ZITADEL_JWKS_URI: "https://idp.example/keys", SPICEDB_ENDPOINT: "http://spicedb:50051" },
+            neverRead,
+        );
+        assert.equal(config.jwksUri, "https://idp.example/keys");
+        assert.equal(config.spicedb.endpoint, "http://spicedb:50051");
+    });
+
+    for (const port of ["abc", "-1", "70000", "50.5", " ", "  ", " 5000", "0x10", "1e3"]) {
         it(`refuses PORT "${port}"`, () => {
             assert.throws(() => configFromEnv({ ...COMPLETE, PORT: port }, neverRead), /PORT/);
         });
