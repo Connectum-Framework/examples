@@ -116,6 +116,11 @@ export function createProjectService(deps: ProjectServiceDeps): ServiceDefinitio
             // Rows go first and in one transaction. Every task of the project carries its
             // project id, so no recursion is needed to find them all.
             const { taskIds, deleted } = await db.transaction(async (tx) => {
+                // Lock the project row first. A concurrent CreateTask holds a key-share lock on it
+                // through its foreign key, so it waits here until this transaction ends. Without the
+                // lock, a task inserted after the next statement would be removed by the project's
+                // cascade without its id ever reaching `taskIds`, and its relationships would stay.
+                await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, id)).for("update");
                 const removedTasks = await tx.delete(tasks).where(eq(tasks.projectId, id)).returning({ id: tasks.id });
                 const removedProjects = await tx
                     .delete(projects)
