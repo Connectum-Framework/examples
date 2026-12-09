@@ -26,8 +26,7 @@ tests/e2e/e2e.test.ts                 # End-to-end tests
 ## Running
 
 Requires Node.js >= 25.2.0 and pnpm because `start` runs TypeScript directly
-with Node's native type stripping. The package manifest still declares
-`engines.node >=22.13.0`; use the higher runtime requirement for this command.
+with Node's native type stripping.
 
 ```bash
 pnpm install
