@@ -15,3 +15,9 @@ overrides:
   # loads it — it loads configs through its bundled tsx on its own esbuild
   # 0.25 — so move it onto the same 0.25 line to drop the vulnerable copy.
   '@esbuild-kit/core-utils>esbuild': '^0.25.0'
+  # Reached only through @temporalio/worker → webpack (schema-utils → ajv,
+  # source-map-loader, minimizer-webpack-plugin). The advisories are fixed in
+  # these patch releases, so the override only raises the floor.
+  'fast-uri@>=3.0.0 <3.1.9': '3.1.9'
+  'source-map-js@>=1.0.0 <1.2.2': '^1.2.2'
+  'terser@>=5.0.0 <5.51.3': '^5.51.3'
