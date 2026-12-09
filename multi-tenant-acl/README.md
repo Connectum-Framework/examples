@@ -243,7 +243,8 @@ transaction. The order is chosen so that a failure leaves nothing that grants ac
 
 **Create** (organization, project, task):
 
-1. insert the row in a database transaction;
+1. insert the row in a database transaction (`CreateTask` first locks its parent row
+   `FOR KEY SHARE`, see below);
 2. `WriteRelationships` with `TOUCH` (the `organization` and `parent` links, and `owner`
    for a new organization);
 3. commit.
@@ -253,8 +254,13 @@ relationship to an id with no row remains. It grants nothing readable.
 
 **Delete** (a task with its subtree, a project with its tasks):
 
-1. delete the rows in one transaction (a recursive CTE for a task subtree) and commit;
+1. lock every row of the task subtree (`FOR UPDATE`), then delete the rows in one
+   transaction and commit;
 2. `DeleteRelationships` for each deleted id; it is idempotent.
+
+The lock makes a concurrent `CreateTask` wait, so a child is either in the subtree the delete
+returns or never inserted; without it the foreign-key cascade could remove a child whose id
+never reached step 2.
 
 If step 2 fails, relationships on dead ids remain. A retry cannot remove them all: after
 the commit the descendant ids are no longer known, and a repeated delete answers

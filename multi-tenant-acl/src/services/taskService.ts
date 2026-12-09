@@ -53,6 +53,18 @@ import {
  */
 export const MAX_TASK_DEPTH = 5;
 
+/**
+ * The recursive CTE both statements of `deleteTask` start with: every task of the subtree
+ * rooted at `id`, the root included.
+ */
+function subtreeCte(id: string) {
+    return sql`WITH RECURSIVE subtree AS (
+        SELECT id FROM ${tasks} WHERE id = ${id}::uuid
+        UNION ALL
+        SELECT child.id FROM ${tasks} AS child JOIN subtree ON child.parent_task_id = subtree.id
+    )`;
+}
+
 /** What the service needs from the outside world. */
 export interface TaskServiceDeps {
     readonly db: Db;
@@ -119,10 +131,29 @@ export function createTaskService(deps: TaskServiceDeps): ServiceDefinition {
             }
 
             const id = randomUUID();
-            // Row first, then the links the access model inherits through (tenant and parent), then
-            // commit. A SpiceDB failure rolls the row back; a commit that fails after the write
-            // leaves links to an id with no row, which grant nothing readable.
+            // The row goes in before the links the access model inherits through (tenant and
+            // parent), then the transaction commits. A SpiceDB failure rolls the row back; a commit
+            // that fails after the write leaves links to an id with no row, which grant nothing
+            // readable.
             const row = await db.transaction(async (tx) => {
+                // The shared row lock on the parent comes before the insert on purpose. It conflicts
+                // with the FOR UPDATE lock DeleteTask holds on every row of the subtree it deletes
+                // (row-lock conflict table, https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS),
+                // so a create either commits before that delete reads its subtree or waits here and
+                // finds the parent gone. The insert's foreign-key check takes the same lock, but only
+                // when the row is written; taking it here makes the order explicit and answers
+                // NOT_FOUND instead of a raw foreign-key error.
+                const locked =
+                    parent.type === SchemaType.project
+                        ? await tx
+                              .select({ id: projects.id })
+                              .from(projects)
+                              .where(eq(projects.id, parent.id))
+                              .for("key share")
+                        : await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, parent.id)).for("key share");
+                if (locked.length === 0) {
+                    throw new ConnectError(`${parent.type} not found`, Code.NotFound);
+                }
                 const [inserted] = await tx
                     .insert(tasks)
                     .values({ id, ...place, title, description: req.description })
@@ -248,18 +279,23 @@ export function createTaskService(deps: TaskServiceDeps): ServiceDefinition {
 
         async deleteTask(req) {
             const id = refId(req.task, SchemaType.task, "task");
-            // One statement finds the subtree and deletes it, so the ids that come back are
-            // exactly the rows that went, whatever was created concurrently.
-            const removed = await db.transaction((tx) =>
-                tx.execute<{ id: string }>(sql`
-                    WITH RECURSIVE subtree AS (
-                        SELECT id FROM ${tasks} WHERE id = ${id}::uuid
-                        UNION ALL
-                        SELECT child.id FROM ${tasks} AS child JOIN subtree ON child.parent_task_id = subtree.id
-                    )
-                    DELETE FROM ${tasks} WHERE id IN (SELECT id FROM subtree) RETURNING id
-                `),
-            );
+            // Two statements in one transaction. The first locks every row of the subtree with
+            // FOR UPDATE, waiting for any CreateTask that already holds the key-share lock its
+            // foreign-key check takes on a parent row. The DELETE is a second statement, so its
+            // snapshot is taken after that wait: a child committed meanwhile is in the subtree and
+            // in RETURNING. Without the lock such a child is removed only by the foreign-key
+            // cascade, its id never reaches the list of relationships to clean, and a retry cannot
+            // find it. The lock covers the whole subtree, not just its root: a create under a
+            // deeper node takes its key-share lock on that node, not on the root
+            // (https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS).
+            const removed = await db.transaction(async (tx) => {
+                await tx.execute(
+                    sql`${subtreeCte(id)} SELECT id FROM ${tasks} WHERE id IN (SELECT id FROM subtree) FOR UPDATE`,
+                );
+                return tx.execute<{ id: string }>(
+                    sql`${subtreeCte(id)} DELETE FROM ${tasks} WHERE id IN (SELECT id FROM subtree) RETURNING id`,
+                );
+            });
             const ids = removed.map((row) => row.id);
             // After the commit the relationships of every dead id go. If this fails the rows are
             // already gone and the leftovers grant nothing readable; repeating the call removes
