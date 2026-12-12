@@ -42,7 +42,10 @@ The product is deliberately thin — the point is the framework wiring.
 **Demo values, not a contract.** The numbers below are the example's own data and may
 change; the code is the source:
 
-- `RequestLeave` requires `days > 0` (`InvalidArgument` otherwise) and is always approved
+- `RequestLeaveRequest.days` declares `(buf.validate.field).int32.gte = 1` in
+  [timeoff.proto](proto/timeoff/v1/timeoff.proto). The validation interceptor rejects
+  zero and negative values with `InvalidArgument` and a `buf.validate.Violations`
+  detail before the directory lookup or event publication. Valid requests are approved
   once the employee exists. A request for more days than the balance is still approved and
   the payroll balance floors at 0 — the example defines no overdraft policy.
 - Seed leave balances are 25 days for `e-001` and `e-002` and 18 for `e-003`; the saga

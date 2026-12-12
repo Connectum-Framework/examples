@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package timeoff.v1;
 
+import "buf/validate/validate.proto";
 import "google/protobuf/empty.proto";
 
 // TimeOffService approves leave requests. Its handler validates the employee
@@ -29,7 +30,7 @@ service TimeOffService {
 message RequestLeaveRequest {
   string employee_id = 1;
   // Days of leave requested; must be greater than 0.
-  int32 days = 2;
+  int32 days = 2 [(buf.validate.field).int32.gte = 1];
 }
 
 message RequestLeaveResponse {

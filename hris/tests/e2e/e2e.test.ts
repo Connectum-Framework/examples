@@ -24,6 +24,7 @@ import { createGrpcTransport } from "@connectrpc/connect-node";
 import type { Server } from "@connectum/core";
 import { buildEventBus } from "#eventBus.ts";
 import { DirectoryService } from "#gen/directory/v1/directory_pb.ts";
+import { ViolationsSchema } from "#gen/buf/validate/validate_pb.ts";
 import { GetBalanceRequestSchema, PayrollService } from "#gen/payroll/v1/payroll_pb.ts";
 import { RequestLeaveRequestSchema, TimeOffService } from "#gen/timeoff/v1/timeoff_pb.ts";
 import { buildServer } from "#server.ts";
@@ -135,16 +136,32 @@ describe("E2E: HRIS monolith (in-process, no broker)", () => {
 
         // A negative value would otherwise raise the balance (the subscriber
         // subtracts the days), and zero approves nothing.
-        for (const days of [0, -1, -5]) {
-            await assert.rejects(
-                timeoff.requestLeave(create(RequestLeaveRequestSchema, { employeeId: "e-001", days })),
-                (err: unknown) => err instanceof ConnectError && err.code === Code.InvalidArgument,
-                `days=${days} must be InvalidArgument`,
-            );
+        for (const client of [timeoff, grpcTimeOff]) {
+            for (const days of [0, -1, -5]) {
+                await assert.rejects(client.requestLeave(create(RequestLeaveRequestSchema, { employeeId: "e-001", days })), (err: unknown) => {
+                    assert.ok(err instanceof ConnectError);
+                    assert.equal(err.code, Code.InvalidArgument);
+                    assert.equal(err.details.length, 1);
+                    const violations = err.findDetails(ViolationsSchema).flatMap((detail) => detail.violations);
+                    assert.deepEqual(violations.map((v) => [v.field?.elements.map((e) => e.fieldName), v.ruleId]), [
+                        [["days"], "int32.gte"],
+                    ]);
+                    return true;
+                });
+            }
         }
 
         assert.deepEqual(published, []);
         assert.equal(await remainingDays("e-001"), before);
+    });
+
+    it("RequestLeave accepts one day at the lower bound", async () => {
+        const before = await remainingDays("e-001");
+        assert.ok(before !== undefined);
+        const response = await grpcTimeOff.requestLeave({ employeeId: "e-001", days: 1 });
+        assert.equal(response.leaveRequest?.status, "APPROVED");
+        assert.deepEqual(published, [LEAVE_APPROVED_TOPIC]);
+        assert.equal(await remainingDays("e-001"), before - 1);
     });
 
     it("demo simplification: a request for more days than the balance is still APPROVED and the balance floors at 0", async () => {
