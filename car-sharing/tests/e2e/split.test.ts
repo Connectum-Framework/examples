@@ -179,28 +179,27 @@ describe("Trip access across service boundaries", () => {
             await expectFailure("invalid", trips.startTrip(request, { headers: { Authorization: "Bearer malformed" } }));
             await expectFailure("empty", trips.startTrip(startTripData({ ...input, omitVehicleId: true }).request, owner));
             fleetEffects(0);
-            assert.deepEqual(starts, []);
+            assert.equal(starts.length, 0);
 
             await expectFailure("vehicle", trips.startTrip({ vehicleId: access.missingVehicle }, owner), access.missingVehicle);
             fleetEffects(1);
-            assert.deepEqual(starts, []);
+            assert.equal(starts.length, 0);
 
             const started = await trips.startTrip(request, owner);
             const id = started.trip?.id;
             assert.ok(id && id !== access.missingTrip);
             const trip = checkStarted(started, id);
-            const expectedStarts = [
-                {
-                    caller: access.owner,
-                    workflow: "TripWorkflow",
-                    options: {
-                        taskQueue: TEMPORAL_TASK_QUEUE,
-                        workflowId: id,
-                        memo: { owner: access.owner },
-                        args: [{ userId: access.owner, vehicleId: access.vehicleId, tripId: id }],
-                    },
+            const expectedStart = (caller: string, vehicleId: string, tripId: string) => ({
+                caller,
+                workflow: "TripWorkflow",
+                options: {
+                    taskQueue: TEMPORAL_TASK_QUEUE,
+                    workflowId: tripId,
+                    memo: { owner: caller },
+                    args: [{ userId: caller, vehicleId, tripId }],
                 },
-            ];
+            });
+            const expectedStarts = [expectedStart(access.owner, access.vehicleId, id)];
             assert.deepEqual(starts, expectedStarts);
             fleetEffects(2);
 
@@ -219,6 +218,28 @@ describe("Trip access across service boundaries", () => {
             assert.deepEqual(starts, expectedStarts);
             assert.equal(tripCount(), ledger);
             fleetEffects(2);
+
+            // Both calls cross Fleet. Either workflow may start first.
+            const riders = [
+                { caller: access.owner, vehicleId: access.vehicleId, credentials: owner },
+                { caller: access.other, vehicleId: "v-002", credentials: other },
+            ];
+            const ids = await Promise.all(
+                riders.map(async ({ caller, vehicleId, credentials }) => {
+                    const response = await trips.startTrip(startTripData({ ...input, vehicleId }).request, credentials);
+                    const tripId = response.trip?.id;
+                    assert.ok(tripId);
+                    checkStarted(response, tripId);
+                    return { tripId, expected: expectedStart(caller, vehicleId, tripId) };
+                }),
+            );
+            assert.equal(new Set([id, ...ids.map(({ tripId }) => tripId)]).size, 3);
+            assert.equal(starts.length, 3);
+            for (const { tripId, expected } of ids) {
+                assert.deepEqual(starts.find(({ options }) => options.workflowId === tripId), expected);
+            }
+            fleetEffects(4);
+            assert.equal(tripCount(), ledger);
         });
     }
 });

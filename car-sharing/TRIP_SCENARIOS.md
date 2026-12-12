@@ -5,6 +5,7 @@ The same rider starts a trip on the seeded vehicle `v-001` with Fleet in process
 Fleet must see the Trips identity. The caller's bearer token stays at the public boundary.
 The trip starts in `STARTED` with a nonempty ID equal to the workflow ID.
 Only the owner can read its status, including when another rider requests the same trip concurrently.
+Two riders then start trips concurrently on `v-001` and `v-002`. Each workflow must carry its own rider and vehicle, regardless of which request finishes first.
 
 The test observes Fleet reads in PGlite and records workflow starts, owner memos and status queries at the Temporal client boundary.
 It does not run the worker or check later saga events. A rejected request must leave the ledger and workflow starts unchanged.
