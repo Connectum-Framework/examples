@@ -9,7 +9,7 @@ overrides:
   '@grpc/grpc-js@>=1.14.0 <1.14.5': 1.14.5
   browserslist@<4.28.7: ^4.28.7
   fast-uri@>=3.0.0 <3.1.9: 3.1.9
-  protobufjs@>=7.0.0 <7.6.5: 7.6.5
+  protobufjs@>=7.0.0 <7.6.6: 7.6.6
   source-map-js@>=1.0.0 <1.2.2: ^1.2.2
   terser@>=5.0.0 <5.51.3: ^5.51.3
 
@@ -1460,8 +1460,8 @@ packages:
     resolution: {integrity: sha512-SAzp/O4Yh02jGdRc+uIrGoe87dkN/XtwxfZ4ZyafJHymd79ozp5VG5nyZ7ygqPM5+cpLDjjGnYFUkngonyDPOQ==}
     engines: {node: '>=14.0.0'}
 
-  protobufjs@7.6.5:
-    resolution: {integrity: sha512-/FPD0nUc9jH6rfFjji9IBqOz4pcSE3CsT1m7Ep6Mdb0LxSUMj8hgl6GomOvZzpNpAqqGaXA0P3VSrZLFzIhQrw==}
+  protobufjs@7.6.6:
+    resolution: {integrity: sha512-dYDWdjSl5RNb7SgPxGQcRU+GtvP7s2fpkrY0r432PcOIaZ0/rBcxEZnQN67iJhFuQiVw754JDoPruPCNdGsbjg==}
     engines: {node: '>=12.0.0'}
 
   require-directory@2.1.1:
@@ -2005,7 +2005,7 @@ snapshots:
     dependencies:
       lodash.camelcase: 4.3.0
       long: 5.3.2
-      protobufjs: 7.6.5
+      protobufjs: 7.6.6
       yargs: 17.7.2
 
   '@jridgewell/gen-mapping@0.3.13':
@@ -2461,7 +2461,7 @@ snapshots:
   '@temporalio/proto@1.18.1':
     dependencies:
       long: 5.3.2
-      protobufjs: 7.6.5
+      protobufjs: 7.6.6
 
   '@temporalio/testing@1.18.1(esbuild@0.28.1)(tslib@2.8.1)':
     dependencies:
@@ -2502,7 +2502,7 @@ snapshots:
       heap-js: 2.7.1
       memfs: 4.57.7(tslib@2.8.1)
       nexus-rpc: 0.0.2
-      protobufjs: 7.6.5
+      protobufjs: 7.6.6
       rxjs: 7.8.2
       source-map: 0.7.6
       source-map-loader: 5.0.0(webpack@5.107.2(@swc/core@1.15.41)(esbuild@0.28.1))
@@ -2890,9 +2890,9 @@ snapshots:
 
   proto3-json-serializer@2.0.2:
     dependencies:
-      protobufjs: 7.6.5
+      protobufjs: 7.6.6
 
-  protobufjs@7.6.5:
+  protobufjs@7.6.6:
     dependencies:
       '@protobufjs/aspromise': 1.1.2
       '@protobufjs/base64': 1.1.2

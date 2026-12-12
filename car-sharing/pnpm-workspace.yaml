@@ -19,7 +19,7 @@ overrides:
   '@grpc/grpc-js@>=1.14.0 <1.14.5': '1.14.5'
   'browserslist@<4.28.7': '^4.28.7'
   'fast-uri@>=3.0.0 <3.1.9': '3.1.9'
-  'protobufjs@>=7.0.0 <7.6.5': '7.6.5'
+  'protobufjs@>=7.0.0 <7.6.6': '7.6.6'
   # source-map-js and terser are reached only through @temporalio/worker →
   # webpack (source-map-loader, terser-webpack-plugin). The advisories are
   # fixed in these patch releases, so the override only raises the floor.
