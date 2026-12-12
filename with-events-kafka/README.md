@@ -107,6 +107,24 @@ curl -X POST http://localhost:5001/orders.v1.OrderService/CancelOrder \
   -d '{"orderId":"<ORDER_ID>","reason":"Changed my mind"}'
 ```
 
+### Check event topics
+
+After generating the protobuf code, run `pnpm test:topology` without Kafka.
+The test calls the order RPCs in process and traces the actual handlers through
+two event buses sharing a `MemoryAdapter`. It records the message type, the topic
+sent to the adapter and any explicit `publish` override.
+
+With the Compose stack running, `pnpm test` also compares that local trace
+with Kafka's topic list. The checker only reads the inventory. It ignores
+unrelated topics and reports missing inventory or unobserved publications
+as unchecked. Either an unchecked result or a mismatch fails the check.
+
+`tests/topology.ts` resolves selected handler routes and publish-only
+`publishes` declarations with the framework's topic resolver. A test descriptor
+shows how moving `OrderCreated` into `orders.v2` requires the new topic
+`orders.v2.OrderCreated`, while the explicit `orders.cancelled` name stays
+the same. A stable topic name says nothing about payload compatibility.
+
 ### Failure and restart
 
 The e2e suite (`pnpm test`, with the stack running) also checks what the example does when things go wrong:
