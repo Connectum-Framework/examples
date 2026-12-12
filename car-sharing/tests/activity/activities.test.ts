@@ -24,6 +24,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { Client } from "@connectrpc/connect";
+import { Code, ConnectError } from "@connectrpc/connect";
 import type { Server } from "@connectum/core";
 import { FleetService } from "#gen/fleet/v1/fleet_pb.ts";
 import { ApplicationFailure } from "@temporalio/activity";
@@ -91,6 +92,46 @@ describe("Activities: real RPC wiring + compensation idempotency (in-process mon
         activities.setServiceClient(undefined);
         if (server.state === "running") await server.stop();
         await internalAuth.close();
+    });
+
+    it("can refund and release while the worker refuses charges and reservations", async () => {
+        const tripId = "trip-compensation";
+        const reservation = { vehicleId: "v-001", holderId: tripId };
+        await run(activities.reserveVehicle, reservation);
+        await run(activities.openTab, { tripId });
+        const chargeId = await run(activities.addCharge, { tripId, durationMs: 60_000 });
+        let attempts = 0;
+        const signer: typeof internalAuth.worker = {
+            ...internalAuth.worker,
+            interceptor: (next) => {
+                const sign = internalAuth.worker.interceptor(next);
+                return async (req) => {
+                    if (req.method.name === "AddCharge" || req.method.name === "ReserveVehicle") {
+                        attempts++;
+                        throw new ConnectError("upstream unavailable", Code.Unavailable);
+                    }
+                    return sign(req);
+                };
+            },
+        };
+        activities.setServiceClient(createServiceClient({ signer }));
+        try {
+            for (const forward of [() => activities.addCharge({ tripId, durationMs: 60_000 }), () => activities.reserveVehicle(reservation)]) {
+                for (let i = 0; i < 5; i++) await assert.rejects(forward(), { code: Code.Unavailable, rawMessage: "upstream unavailable" });
+                await assert.rejects(forward(), { code: Code.Unavailable, rawMessage: "Circuit breaker is open (5 consecutive failures)" });
+            }
+            assert.equal(attempts, 10);
+            const signed = internalAuth.worker.signedMethods.length;
+            assert.equal(activeChargeCount(), 1);
+            assert.equal((await fleet.getVehicle({ id: reservation.vehicleId })).vehicle?.available, false);
+            await run(activities.refundCharge, { tripId, chargeId });
+            await run(activities.releaseVehicle, reservation);
+            assert.equal(activeChargeCount(), 0);
+            assert.equal((await fleet.getVehicle({ id: reservation.vehicleId })).vehicle?.available, true);
+            assert.deepEqual(internalAuth.worker.signedMethods.slice(signed), ["billing.v1.BillingService/RefundCharge", "fleet.v1.FleetService/ReleaseVehicle"]);
+        } finally {
+            activities.setServiceClient(createServiceClient({ signer: internalAuth.worker }));
+        }
     });
 
     it("forward billing steps open a tab, add a charge, and settle (the moved happy-path side effects)", async () => {

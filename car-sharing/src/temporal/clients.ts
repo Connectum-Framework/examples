@@ -23,6 +23,7 @@
 
 import type { CatalogClient, RemoteResolver } from "@connectum/core";
 import { createCatalogClient, mapResolver, perServiceEnvResolver } from "@connectum/core";
+import { createCircuitBreakerInterceptor } from "@connectum/interceptors";
 import { serviceCatalog } from "#gen/catalog.gen.ts";
 import type { InternalSigner } from "#internalAuth.ts";
 import { createSignedTransport } from "#internalAuth.ts";
@@ -65,5 +66,6 @@ export function createServiceClient(options: ServiceClientOptions): CatalogClien
     });
     const resolver: RemoteResolver = (ctx) => fromEnv(ctx) ?? localDefaults(ctx);
 
-    return createCatalogClient({ catalog: serviceCatalog, resolver });
+    // Temporal owns retries. Failures charging a trip must leave the refund path available.
+    return createCatalogClient({ catalog: serviceCatalog, resolver, outgoingInterceptors: [createCircuitBreakerInterceptor({ keyBy: "method" })] });
 }

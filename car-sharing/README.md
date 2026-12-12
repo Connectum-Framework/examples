@@ -1,5 +1,18 @@
 # car-sharing — Kubernetes and Istio deployment example
 
+> Requires @connectum/auth and @connectum/interceptors 1.4.0
+>
+> The gateway requires both JWT issuer and audience. The internal interceptor removes
+> the dedicated service token before invoking handlers. The worker isolates circuit
+> breakers per method, so failed charges leave refunds available. Temporal owns retries.
+
+Set `EVENT_DRAIN_ABORT_GRACE_MS` on reactor processes to limit the handler wait
+after drain cancellation. Use integer milliseconds from 0 to 2147483647.
+Zero abandons outstanding handlers immediately after cancellation. Without the
+variable, reactors wait for handlers to settle. Measure cleanup time under load
+before choosing a value. NATS disconnect can extend shutdown. This setting does
+not affect the worker publisher or server transport.
+
 A small car-sharing app with Kubernetes and Istio manifests for three service
 roles. It demonstrates:
 
@@ -738,6 +751,10 @@ reactors are written idempotent — broadcast trades durability for decoupling, 
 idempotency absorbs the resulting redelivery.
 
 ### Processes and the dockerless test
+
+For a separate shutdown check, point `NATS_TEST_URL` at a disposable JetStream
+server and run `node --test tests/e2e/reactor-nats.integration.ts` after
+`pnpm run buf:generate`. The test uses the example's stream and audit consumer.
 
 Same "one image, role by env" story as the RPC roles: the worker hosts the
 **publish-only** bus, and each reactor is `node src/reactor.ts` with a `REACTOR`
