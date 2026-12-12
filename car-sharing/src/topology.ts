@@ -11,9 +11,9 @@
  *    `enabledServices` then skips mounting the rest and routes them remotely.
  *  - {@link ENDPOINT_ENV} maps each service to the env var holding its base URL
  *    (`FLEET_ADDR`, `TRIPS_ADDR`, `BILLING_ADDR`); the server's remote resolver
- *    (`perServiceEnvResolver`, built in `server.ts` with a token-signing
- *    transport) reads it so `ctx.call` auto-routes to the right pod. In
- *    Kubernetes those env vars are the in-cluster DNS names of the peer
+ *    (`perServiceEnvResolver` in `server.ts`) reads it so `ctx.call`
+ *    auto-routes to the right pod. In Kubernetes these variables hold the
+ *    in-cluster DNS names of the peer
  *    Services (see k8s/configmap.yaml).
  *
  * @module topology

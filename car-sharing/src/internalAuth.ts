@@ -243,9 +243,8 @@ export async function createInternalSigner(identity: InternalIdentity, options: 
 /**
  * A gRPC transport whose every request carries the signer's service token.
  *
- * The single place a signed network transport is built, shared by the trips
- * role's remote resolver and the worker's catalog client, so the two cannot
- * drift apart.
+ * The worker and standalone clients have no server outgoing chain.
+ * The trips server signs its own catalog calls via outgoingInterceptors.
  *
  * @param baseUrl - Peer base URL (`http://host:port`).
  * @param signer - Identity to sign as.
@@ -406,9 +405,7 @@ export function internalIssuersFromEnv(env: NodeJS.ProcessEnv = process.env): In
         }
     }
     if (Object.keys(issuers).length === 0) {
-        throw new Error(
-            `No internal token issuer is trusted: ${Object.values(ISSUER_JWKS_ENV).join(" and ")} are all empty. Leave one unset or point it at a JWKS URL.`,
-        );
+        throw new Error(`No internal token issuer is trusted: ${Object.values(ISSUER_JWKS_ENV).join(" and ")} are all empty. Leave one unset or point it at a JWKS URL.`);
     }
     return issuers;
 }

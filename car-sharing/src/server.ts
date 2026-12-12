@@ -20,8 +20,7 @@
  *
  * A role that hosts TripService must be given the trips signer: StartTrip's
  * pre-check calls FleetService, an internal service, and that call is signed
- * on BOTH paths — `outgoingInterceptors` for the in-process transport
- * (monolith) and the remote resolver's transport for the network (split).
+ * once by `outgoingInterceptors` on both local and remote calls.
  *
  * @module server
  */
@@ -37,7 +36,7 @@ import type { Db } from "#db/client.ts";
 import { createDb } from "#db/client.ts";
 import { serviceCatalog } from "#gen/catalog.gen.ts";
 import type { InternalIssuers, InternalSigner } from "#internalAuth.ts";
-import { createSignedTransport, internalIssuersFromEnv } from "#internalAuth.ts";
+import { internalIssuersFromEnv } from "#internalAuth.ts";
 import { buildOtelInterceptor } from "#observability.ts";
 import { billingService } from "#services/billingService.ts";
 import { createFleetService } from "#services/fleetService.ts";
@@ -146,10 +145,8 @@ export function buildServer(options: BuildServerOptions = {}): Server {
         );
     }
     const internalIssuers = options.internalIssuers ?? internalIssuersFromEnv();
-    // Remote peers are dialled with a transport that signs every request; the
-    // in-process transport gets the same interceptor via outgoingInterceptors.
-    // Roles without a signer make no internal calls, so plain gRPC is enough.
-    const remoteResolver = perServiceEnvResolver(ENDPOINT_ENV, signer ? { createTransport: (baseUrl) => createSignedTransport(baseUrl, signer) } : undefined);
+    // The server wraps resolved transports with its outgoing chain. A signer here would mint a second token.
+    const remoteResolver = perServiceEnvResolver(ENDPOINT_ENV);
 
     // Phase 4 IdP-consumer identity inputs. The trips gateway never holds a
     // signing secret; it validates RS256 tokens against Oathkeeper's published
@@ -204,8 +201,6 @@ export function buildServer(options: BuildServerOptions = {}): Server {
         catalog: serviceCatalog,
         enabledServices: topology.enabledServices,
         remoteResolver,
-        // Applies only to the in-process transport (a local ctx.call in the
-        // monolith); network calls are signed by the resolver's transport.
         outgoingInterceptors: signer ? [signer.interceptor] : [],
         port,
         host: "0.0.0.0",

@@ -116,11 +116,10 @@ each with its own key:
 
 - **Who signs.** Only processes that call internal methods: the trips role (its
   pre-check) and the worker (every activity). fleet and billing call nobody, so
-  they hold no key and serve no JWKS — they only verify. The trips role signs
-  on both paths: `createServer({ outgoingInterceptors })` covers the
-  in-process transport (monolith), and the remote resolver's transport
-  (`perServiceEnvResolver(…, { createTransport })`) covers the network (split),
-  because core applies `outgoingInterceptors` to the in-process transport only.
+  they hold no key and serve no JWKS — they only verify. The trips role uses
+  `createServer({ outgoingInterceptors })` to sign each pre-check once, both
+  in-process and over gRPC. The worker has its own catalog client and signs
+  each activity call through its transport.
   The in-process transport is **not** treated as proof of trust: the monolith
   verifies its own pre-check exactly like a split deployment does.
 - **Configuration** (`src/internalAuth.ts`): `INTERNAL_JWKS_PORT` is where a

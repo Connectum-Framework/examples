@@ -94,6 +94,7 @@ describe("Activities: real RPC wiring + compensation idempotency (in-process mon
     });
 
     it("forward billing steps open a tab, add a charge, and settle (the moved happy-path side effects)", async () => {
+        const signed = internalAuth.worker.signedMethods.length;
         const tripId = "trip-act-1";
         assert.equal(tabCount(), 0);
         assert.equal(chargeCount(), 0);
@@ -118,6 +119,13 @@ describe("Activities: real RPC wiring + compensation idempotency (in-process mon
         // Settle closes the tab (no longer open) but does not remove it.
         assert.equal(tabCount(), 1);
         assert.equal(openTabCount(), 0);
+        assert.deepEqual(internalAuth.worker.signedMethods.slice(signed), [
+            "billing.v1.BillingService/OpenTab",
+            "billing.v1.BillingService/AddCharge",
+            "billing.v1.BillingService/AddCharge",
+            "billing.v1.BillingService/RefundCharge",
+            "billing.v1.BillingService/Settle",
+        ]);
     });
 
     it("reserveVehicle drives FleetService and recordTrip/endTrip drive the trip ledger", async () => {
@@ -137,8 +145,7 @@ describe("Activities: real RPC wiring + compensation idempotency (in-process mon
         // `type` is exactly the value the workflow lists in nonRetryableErrorTypes.
         await assert.rejects(
             run(activities.reserveVehicle, { vehicleId: "v-003", holderId: "trip-unavail" }),
-            (err: unknown) =>
-                err instanceof ApplicationFailure && err.type === "VehicleUnavailable" && err.nonRetryable === true && /not available/i.test(err.message),
+            (err: unknown) => err instanceof ApplicationFailure && err.type === "VehicleUnavailable" && err.nonRetryable === true && /not available/i.test(err.message),
         );
     });
 
