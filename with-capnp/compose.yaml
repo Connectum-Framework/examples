@@ -1,0 +1,13 @@
+services:
+  server:
+    build: .
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    environment:
+      PROTOCOLS: "${PROTOCOLS-connect,grpc,grpc-web,capnp}"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('node:net').connect(8080,'127.0.0.1').on('connect',function(){this.destroy()})"]
+      interval: 10s
+      start_interval: 1s
+      start_period: 15s
+      timeout: 5s
