@@ -752,9 +752,13 @@ idempotency absorbs the resulting redelivery.
 
 ### Processes and the dockerless test
 
-For a separate shutdown check, point `NATS_TEST_URL` at a disposable JetStream
+For separate shutdown checks, point `NATS_TEST_URL` at a fresh disposable JetStream
 server and run `node --test tests/e2e/reactor-nats.integration.ts` after
-`pnpm run buf:generate`. The test uses the example's stream and audit consumer.
+`pnpm run buf:generate`. The first test confirms an accepted delivery once.
+The second holds a delivery through cancellation, advances the test clock
+to the configured grace boundary, and releases the handler when the native
+disconnect starts. The driver finishes on real time. Discard the stream
+after the run because the second delivery may be redelivered.
 
 Same "one image, role by env" story as the RPC roles: the worker hosts the
 **publish-only** bus, and each reactor is `node src/reactor.ts` with a `REACTOR`
