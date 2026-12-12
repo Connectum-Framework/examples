@@ -13,9 +13,11 @@ plugins:
   # imported auth proto, which the service _pb.ts files reference.
   - local: protoc-gen-es
     out: gen
+    include_imports: true
     opt:
       - target=ts
       - import_extension=.ts
+      - erasable_syntax=true
   # Connectum service catalog: runtime serviceCatalog + ConnectumCallMap
   # augmentation that types ctx.call.
   #

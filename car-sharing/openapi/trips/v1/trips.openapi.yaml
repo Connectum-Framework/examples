@@ -142,6 +142,7 @@ paths:
       description: >-
         StartTrip starts a trip for the authenticated caller on the given
         vehicle.
+         An empty vehicle ID returns INVALID_ARGUMENT before the fleet lookup.
          Requires a valid JWT; the trip belongs to the token's subject.
          It pre-checks availability SYNCHRONOUSLY (FAILED_PRECONDITION if the vehicle
          is unavailable, NOT_FOUND if unknown — propagated from FleetService) BEFORE
@@ -331,7 +332,10 @@ components:
         vehicleId:
           type: string
           title: vehicle_id
+          minLength: 1
       title: StartTripRequest
+      required:
+        - vehicleId
       additionalProperties: false
     trips.v1.StartTripResponse:
       type: object

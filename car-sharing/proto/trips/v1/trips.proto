@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package trips.v1;
 
+import "buf/validate/validate.proto";
 import "connectum/auth/v1/options.proto";
 
 // TripService is the EDGE service — the only one external clients call.
@@ -33,6 +34,7 @@ service TripService {
   option (connectum.auth.v1.service_auth) = { default_policy: "allow" };
 
   // StartTrip starts a trip for the authenticated caller on the given vehicle.
+  // An empty vehicle ID returns INVALID_ARGUMENT before the fleet lookup.
   // Requires a valid JWT; the trip belongs to the token's subject.
   // It pre-checks availability SYNCHRONOUSLY (FAILED_PRECONDITION if the vehicle
   // is unavailable, NOT_FOUND if unknown — propagated from FleetService) BEFORE
@@ -73,7 +75,10 @@ message StartTripRequest {
   // its number and name stay reserved so they are never reused.
   reserved 1;
   reserved "user_id";
-  string vehicle_id = 2;
+  string vehicle_id = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.min_len = 1
+  ];
 }
 
 message StartTripResponse {
