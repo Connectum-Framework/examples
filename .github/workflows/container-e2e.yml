@@ -100,6 +100,7 @@ jobs:
         example:
           - { dir: hris, gen: true, h2c: true }
           - { dir: car-sharing, gen: true, h2c: true }
+          - { dir: multi-tenant-acl, gen: true, h2c: true }
           - { dir: performance-test-server, gen: false, h2c: false }
           - { dir: o11y-coroot/service, gen: true, h2c: false }
           - { dir: with-events-amqp, gen: true, h2c: false }

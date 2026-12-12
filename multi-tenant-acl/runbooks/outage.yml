@@ -1,0 +1,175 @@
+desc: Authorization backend outage - with SpiceDB down every decision answers UNAVAILABLE, none comes from a cache or a default
+# Not part of the plain run. The scenario needs SpiceDB stopped between steps, and a runbook
+# cannot stop a container (the runn image has no Docker CLI, and mounting the Docker socket
+# into a test container would hand the host to it). `scripts/outage-check.sh` runs this
+# runbook three times, once per phase, and stops and starts SpiceDB between the runs:
+#
+#   OUTAGE_PHASE=prepare   create the data and prove the read works
+#   OUTAGE_PHASE=outage    SpiceDB is stopped: the same read answers UNAVAILABLE
+#   OUTAGE_PHASE=recover   SpiceDB is back: the read works again
+#
+# Without OUTAGE_PHASE the whole runbook is skipped, so `run /runbooks/*.yml` is unaffected.
+# gRPC codes: OK 0, UNAVAILABLE 14, UNAUTHENTICATED 16.
+if: (env.OUTAGE_PHASE ?? "") != ""
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+
+    # -- Phase prepare ---------------------------------------------------------------------------------------
+    org:
+        if: env.OUTAGE_PHASE == "prepare"
+        desc: alice creates an organization
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Outage }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_joins:
+        if: env.OUTAGE_PHASE == "prepare"
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ bobId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    project:
+        if: env.OUTAGE_PHASE == "prepare"
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Roadmap }
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+    task:
+        if: env.OUTAGE_PHASE == "prepare"
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Granted to bob }
+        bind:
+            taskId: current.res.message.task.id
+        test: current.res.status == 0
+    grant:
+        if: env.OUTAGE_PHASE == "prepare"
+        desc: bob holds READ on the task
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    read_while_up:
+        if: env.OUTAGE_PHASE == "prepare"
+        desc: Control - with SpiceDB up, bob reads the task
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 0 && current.res.message.task.id == taskId
+    remember:
+        if: env.OUTAGE_PHASE == "prepare"
+        desc: Keep the ids for the later phases
+        dump:
+            expr: '{"orgId": orgId, "taskId": taskId}'
+            out: /state/outage.json
+
+    # -- Phases outage and recover ---------------------------------------------------------------------------------
+    recall:
+        if: env.OUTAGE_PHASE != "prepare"
+        desc: Read the ids the prepare phase kept
+        bind:
+            orgId: fromJSON(file("/state/outage.json")).orgId
+            taskId: fromJSON(file("/state/outage.json")).taskId
+
+    # -- Phase outage -------------------------------------------------------------------------------------------------
+    read_while_down:
+        if: env.OUTAGE_PHASE == "outage"
+        desc: bob holds a valid grant and reads the task while SpiceDB is down
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 14
+    read_again_while_down:
+        if: env.OUTAGE_PHASE == "outage"
+        desc: The same read again - the earlier allow is not remembered
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 14
+    admin_read_while_down:
+        if: env.OUTAGE_PHASE == "outage"
+        desc: The organization admin is refused as well, no default decision lets anybody through
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 14
+    write_while_down:
+        if: env.OUTAGE_PHASE == "outage"
+        desc: A write is refused, not applied on a default decision
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ alice }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, status: TASK_STATUS_DONE }
+        test: current.res.status == 14
+    list_while_down:
+        if: env.OUTAGE_PHASE == "outage"
+        desc: A list that asks SpiceDB what the caller may read answers UNAVAILABLE too, not an empty list
+        app:
+            taskboard.v1.TaskService/ListAccessibleTasks:
+                headers: { authorization: "{{ bob }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" } }
+        test: current.res.status == 14
+    no_token_while_down:
+        if: env.OUTAGE_PHASE == "outage"
+        desc: Authentication does not depend on SpiceDB - a call without a token is still UNAUTHENTICATED
+        app:
+            taskboard.v1.TaskService/GetTask:
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 16
+    health_while_down:
+        if: env.OUTAGE_PHASE == "outage"
+        desc: The server itself stays up and keeps answering health checks
+        app:
+            grpc.health.v1.Health/Check:
+                message: {}
+        test: current.res.status == 0 && current.res.message.status == 1
+
+    # -- Phase recover ---------------------------------------------------------------------------------------------------
+    read_after_recovery:
+        if: env.OUTAGE_PHASE == "recover"
+        desc: SpiceDB is back - bob reads the task, and the answer is the real one
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 0 && current.res.message.task.id == taskId && current.res.message.task.title == "Granted to bob"
+    refused_write_not_applied:
+        if: env.OUTAGE_PHASE == "recover"
+        desc: The status change refused during the outage was not applied
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 0 && current.res.message.task.status == 1

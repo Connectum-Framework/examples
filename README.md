@@ -39,6 +39,7 @@ Runnable examples demonstrating Connectum features — from a one-service [quick
 | [with-custom-interceptor](with-custom-interceptor/) | Echo service with API-key authentication and per-client rate limiting |
 | [hris](hris/) | One codebase for a monolith or split services, with `ctx.call`, EventBus and a durable onboarding workflow |
 | [car-sharing](car-sharing/) | Kubernetes and Istio manifests, service authentication, a Temporal trip workflow and a Compose Ory identity demo |
+| [multi-tenant-acl](multi-tenant-acl/) | Task board with object-level access control: Zitadel identifies the caller, SpiceDB decides access to each object, and the rule of every RPC is declared in the proto contract |
 | [with-events-kafka](with-events-kafka/) | Event-driven microservices using Kafka and consumer groups |
 | [with-events-redpanda](with-events-redpanda/) | Event-driven microservices using Redpanda, custom topics and Redpanda Console |
 | [with-events-valkey](with-events-valkey/) | Event-driven microservices using Redis Streams on Valkey |

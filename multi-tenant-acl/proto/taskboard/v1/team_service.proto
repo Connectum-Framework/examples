@@ -1,0 +1,103 @@
+syntax = "proto3";
+
+package taskboard.v1;
+
+import "acl/v1/options.proto";
+import "connectum/auth/v1/options.proto";
+import "taskboard/v1/common.proto";
+
+// TeamService manages teams: named groups of an organization's members that can
+// receive a grant as one subject.
+service TeamService {
+  option (connectum.auth.v1.service_auth) = {default_policy: "allow"};
+
+  // CreateTeam creates a team in the organization (admin only).
+  rpc CreateTeam(CreateTeamRequest) returns (CreateTeamResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "is_admin"
+        ref_field: "organization"
+        object_types: "organization"
+      }
+    };
+  }
+
+  // AddTeamMember puts an organization member into a team (admin only). The
+  // team must belong to the named organization.
+  rpc AddTeamMember(AddTeamMemberRequest) returns (AddTeamMemberResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "is_admin"
+        ref_field: "organization"
+        object_types: "organization"
+      }
+    };
+  }
+
+  // RemoveTeamMember takes a user out of a team (admin only); the access the
+  // team granted goes with them.
+  rpc RemoveTeamMember(RemoveTeamMemberRequest) returns (RemoveTeamMemberResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "is_admin"
+        ref_field: "organization"
+        object_types: "organization"
+      }
+    };
+  }
+
+  // ListTeams returns the organization's teams; any member may call it, also
+  // one who holds no grant yet.
+  rpc ListTeams(ListTeamsRequest) returns (ListTeamsResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "is_member"
+        ref_field: "organization"
+        object_types: "organization"
+      }
+    };
+  }
+}
+
+message Team {
+  string id = 1;
+  string organization_id = 2;
+  string name = 3;
+}
+
+message CreateTeamRequest {
+  // Must be of type ORGANIZATION.
+  ObjectRef organization = 1;
+  string name = 2;
+}
+
+message CreateTeamResponse {
+  Team team = 1;
+}
+
+message AddTeamMemberRequest {
+  // Must be of type ORGANIZATION.
+  ObjectRef organization = 1;
+  string team_id = 2;
+  string user_id = 3;
+}
+
+message AddTeamMemberResponse {}
+
+message RemoveTeamMemberRequest {
+  // Must be of type ORGANIZATION.
+  ObjectRef organization = 1;
+  string team_id = 2;
+  string user_id = 3;
+}
+
+message RemoveTeamMemberResponse {}
+
+message ListTeamsRequest {
+  // Must be of type ORGANIZATION.
+  ObjectRef organization = 1;
+}
+
+message ListTeamsResponse {
+  repeated Team teams = 1;
+}

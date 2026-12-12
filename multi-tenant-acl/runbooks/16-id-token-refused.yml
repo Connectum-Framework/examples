@@ -1,0 +1,59 @@
+desc: An ID token is refused as a credential - only the access token of the same request authenticates a call
+# gRPC codes: OK 0, UNAUTHENTICATED 16.
+# One client_credentials request with the project-audience scope returns both tokens.
+# They carry the same issuer, the same signing key and the project in `aud`, so a check
+# of signature, issuer and audience alone would accept either. The service tells them
+# apart by the claims ZITADEL puts into only one kind: `jti` (access token) and
+# `auth_time` (ID token).
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    token:
+        desc: Both tokens of one request
+        include:
+            path: lib/token.yml
+            vars: { user: alice, withProjectAudience: true }
+    access_claims:
+        include:
+            path: lib/claims.yml
+            vars:
+                token: "{{ steps.token.raw }}"
+    id_claims:
+        include:
+            path: lib/claims.yml
+            vars:
+                token: "{{ steps.token.idToken }}"
+    audiences:
+        bind:
+            projectId: steps.token.projectId
+            accessAud: steps.access_claims.claims.aud
+            idAud: steps.id_claims.claims.aud
+    kinds:
+        desc: Show why only one of the tokens may pass - same audience, different claims
+        dump: '{"project id": projectId, "aud of the access token": accessAud, "aud of the ID token": idAud, "access token has jti": "jti" in steps.access_claims.claims, "access token has auth_time": "auth_time" in steps.access_claims.claims, "ID token has jti": "jti" in steps.id_claims.claims, "ID token has auth_time": "auth_time" in steps.id_claims.claims}'
+        test: |
+            projectId in accessAud
+            && projectId in idAud
+            && "jti" in steps.access_claims.claims
+            && !("auth_time" in steps.access_claims.claims)
+            && !("jti" in steps.id_claims.claims)
+            && "auth_time" in steps.id_claims.claims
+
+    id_token_refused:
+        desc: The ID token carries the right audience and a valid signature, and is refused
+        app:
+            taskboard.v1.OrganizationService/ListMyOrganizations:
+                headers:
+                    authorization: "Bearer {{ steps.token.idToken }}"
+                message: {}
+        test: current.res.status == 16
+    access_token_accepted:
+        desc: Control - the access token of the same request is accepted, so the refusal above is about the kind of token
+        app:
+            taskboard.v1.OrganizationService/ListMyOrganizations:
+                headers:
+                    authorization: "{{ steps.token.bearer }}"
+                message: {}
+        test: current.res.status == 0

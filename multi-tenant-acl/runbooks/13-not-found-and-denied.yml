@@ -1,0 +1,207 @@
+desc: Not found versus permission denied - a caller who cannot read the object learns nothing, one who can read it learns what is missing
+# gRPC codes: OK 0, INVALID_ARGUMENT 3, NOT_FOUND 5, PERMISSION_DENIED 7.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+            carol: steps.tokens.carol.bearer
+            carolId: steps.tokens.carol.sub
+
+    org:
+        desc: alice creates the organization
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Denied or missing }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ bobId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    carol_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ carolId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    project:
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Roadmap }
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+    task:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Visible to bob only }
+        bind:
+            taskId: current.res.message.task.id
+        test: current.res.status == 0
+    bob_read:
+        desc: bob holds READ on the task; carol holds nothing
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+
+    # -- Missing permission: the answer depends on whether the caller can read the object ----------------
+    can_read_lacks_permission:
+        desc: bob can read the task, so a status change he may not make answers PERMISSION_DENIED
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, status: TASK_STATUS_DONE }
+        test: current.res.status == 7
+    cannot_read_lacks_permission:
+        desc: carol cannot read the same task, so the same call answers NOT_FOUND
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, status: TASK_STATUS_DONE }
+        test: current.res.status == 5
+    member_not_admin_on_organization:
+        desc: A member who is not an admin gets PERMISSION_DENIED on organization management
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ carol }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ bobId }}",
+                        role: ORGANIZATION_ROLE_ADMIN,
+                    }
+        test: current.res.status == 7
+
+    # -- Scenario: unknown identifier ----------------------------------------------------------------------
+    unknown_task_member:
+        desc: A member reads a task with a well-formed id that does not exist
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "5b0e3b0e-2c3a-4d1f-9a55-0a1b2c3d4e5f" } }
+        test: current.res.status == 5
+    unknown_task_admin:
+        desc: The organization admin gets NOT_FOUND for it too
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "5b0e3b0e-2c3a-4d1f-9a55-0a1b2c3d4e5f" } }
+        test: current.res.status == 5
+    unknown_project:
+        desc: An unknown project
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { project: { type: OBJECT_TYPE_PROJECT, id: "5b0e3b0e-2c3a-4d1f-9a55-0a1b2c3d4e5f" } }
+        test: current.res.status == 5
+    unknown_parent:
+        desc: A task under an unknown parent
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    { parent: { type: OBJECT_TYPE_PROJECT, id: "5b0e3b0e-2c3a-4d1f-9a55-0a1b2c3d4e5f" }, title: Orphan }
+        test: current.res.status == 5
+    unknown_organization:
+        desc: A project in an unknown organization
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "5b0e3b0e-2c3a-4d1f-9a55-0a1b2c3d4e5f" },
+                        name: Nowhere,
+                    }
+        test: current.res.status == 5
+    unknown_grant_target:
+        desc: A grant on an unknown task
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "5b0e3b0e-2c3a-4d1f-9a55-0a1b2c3d4e5f" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 5
+
+    # -- Scenario: malformed reference ----------------------------------------------------------------------
+    empty_id:
+        desc: An empty object identifier
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "" } }
+        test: current.res.status == 3
+    unspecified_type:
+        desc: An unspecified object type
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_UNSPECIFIED, id: "{{ taskId }}" } }
+        test: current.res.status == 3
+    missing_reference:
+        desc: No reference at all
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: {}
+        test: current.res.status == 3
+    empty_id_for_admin:
+        desc: The admin gets the same answer - a malformed reference is refused before any lookup
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { project: { type: OBJECT_TYPE_PROJECT, id: "" } }
+        test: current.res.status == 3
+    unspecified_type_organization:
+        desc: An unspecified type where an organization is expected
+        app:
+            taskboard.v1.TeamService/ListTeams:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_UNSPECIFIED, id: "{{ orgId }}" } }
+        test: current.res.status == 3
+    wrong_type:
+        desc: A project id presented as a task
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { task: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" } }
+        test: current.res.status == 3
+    not_a_uuid:
+        desc: An identifier that is not a UUID but is a legal SpiceDB id has no relationships, so it is simply missing
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "not-a-uuid" } }
+        test: current.res.status == 5

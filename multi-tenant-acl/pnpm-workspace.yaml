@@ -1,0 +1,10 @@
+allowBuilds:
+    "@bufbuild/buf": true
+    esbuild: true
+
+overrides:
+    # drizzle-kit declares the deprecated @esbuild-kit/esm-loader, whose core-utils
+    # pins esbuild ~0.18.20 (GHSA-67mh-4wv8-2f99). drizzle-kit never loads it: it
+    # loads configs through its bundled tsx on its own esbuild 0.25. Moving it onto
+    # the same line drops the vulnerable copy.
+    "@esbuild-kit/core-utils>esbuild": "^0.25.0"

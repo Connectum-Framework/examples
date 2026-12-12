@@ -32,6 +32,7 @@ jobs:
           - car-sharing
           - getting-started
           - hris
+          - multi-tenant-acl
           - performance-test-server
           - with-custom-interceptor
           - with-events-amqp
