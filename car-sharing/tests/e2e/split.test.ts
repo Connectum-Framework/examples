@@ -1,12 +1,10 @@
 /**
  * E2E — SPLIT topology: trips and fleet as two separate servers.
  *
- * The monolith e2e proves the IN-PROCESS pre-check path (`ctx.call` over the
- * local transport, signed by `outgoingInterceptors`). Core applies those
- * interceptors only to the local transport, so a split deployment depends on a
- * different piece of wiring: the remote resolver's transport, which must sign
- * the call to FleetService itself. This suite runs a fleet-only and a
- * trips-only server in one process, with `FLEET_ADDR` pointing trips at fleet
+ * The same outgoing chain signs local and remote calls. Adding a signer
+ * to the resolved transport would mint a second token for a single RPC.
+ * This suite runs fleet and trips on separate servers in one process,
+ * with `FLEET_ADDR` pointing trips at fleet
  * over real gRPC, and asserts the pre-check still passes fleet's internal auth.
  * If the network transport were unsigned, StartTrip would fail with
  * Unauthenticated from fleet instead of starting the workflow.
@@ -38,6 +36,7 @@ import { startInternalAuth } from "../helpers/internalAuth.ts";
 
 describe("E2E: split topology — trips reaches fleet over gRPC with a signed service token", () => {
     let fleetServer: Server;
+    let db: Awaited<ReturnType<typeof makeTestDb>>;
     let tripsServer: Server;
     let userJwks: TestJwksServer;
     let internalAuth: InternalAuthFixture;
@@ -50,12 +49,16 @@ describe("E2E: split topology — trips reaches fleet over gRPC with a signed se
         internalAuth = await startInternalAuth();
         const keypair = await generateRsaTestKeypair();
         userJwks = await startTestJwksServer(keypair.publicJwk);
-        userToken = await createTestJwtRS256(keypair.privateKey, { sub: "user-42", roles: ["rider"] }, { kid: keypair.kid, issuer: JWT_ISSUER, audience: JWT_AUDIENCE, expiresIn: "5m" });
+        userToken = await createTestJwtRS256(
+            keypair.privateKey,
+            { sub: "user-42", roles: ["rider"] },
+            { kid: keypair.kid, issuer: JWT_ISSUER, audience: JWT_AUDIENCE, expiresIn: "5m" },
+        );
 
         // buildServer constructs the fleet db for every role (the trips role never
         // queries it), so both get the same PGlite instance instead of a
         // DATABASE_URL.
-        const db = await makeTestDb();
+        db = await makeTestDb();
 
         // fleet role: hosts no TripService, so it needs no signer — it only
         // verifies the tokens of its callers.
@@ -111,20 +114,29 @@ describe("E2E: split topology — trips reaches fleet over gRPC with a signed se
         assert.equal(fleetServer.hasService(TripService), false);
     });
 
-    it("StartTrip's remote pre-check passes fleet's internal auth and the workflow starts", async () => {
+    it("StartTrip's remote pre-check passes fleet's internal auth and the workflow starts", async (t) => {
+        // A single fleet read distinguishes repeated signing from two remote attempts.
+        const reads = t.mock.method(db, "select");
+        const before = internalAuth.trips.signedMethods.length;
         const res = await trips.startTrip(create(StartTripRequestSchema, { vehicleId: "v-001" }), {
             headers: { Authorization: `Bearer ${userToken}` },
         });
         assert.equal(res.trip?.status, "STARTED");
         assert.deepEqual(startedWorkflowIds, [res.trip?.id]);
+        assert.equal(reads.mock.callCount(), 1);
+        assert.deepEqual(internalAuth.trips.signedMethods.slice(before), ["fleet.v1.FleetService/GetVehicle"]);
     });
 
-    it("fleet's NotFound still crosses the network unchanged (the call was authorized, then answered)", async () => {
+    it("fleet's NotFound still crosses the network unchanged (the call was authorized, then answered)", async (t) => {
+        const reads = t.mock.method(db, "select");
+        const before = internalAuth.trips.signedMethods.length;
         await assert.rejects(
             trips.startTrip(create(StartTripRequestSchema, { vehicleId: "ghost" }), {
                 headers: { Authorization: `Bearer ${userToken}` },
             }),
             (err: unknown) => err instanceof ConnectError && err.code === Code.NotFound,
         );
+        assert.equal(reads.mock.callCount(), 1);
+        assert.deepEqual(internalAuth.trips.signedMethods.slice(before), ["fleet.v1.FleetService/GetVehicle"]);
     });
 });

@@ -185,6 +185,7 @@ describe("E2E: car-sharing monolith (in-process gateway, no cluster, stub Tempor
     // The RSA signing key behind the published JWKS — used to mint every token
     // (valid and negative) so they share the JWKS `kid` and no refetch is needed.
     let mint: (options: { sub: string; name?: string; roles?: readonly string[]; issuer?: string; audience?: string; ttl?: string }) => Promise<string>;
+    let db: Awaited<ReturnType<typeof makeTestDb>>;
     const starts: StartCall[] = [];
     // Mutated per GetTrip test to drive the stub handle's query/describe answers.
     let handleBehaviour: StubHandleBehaviour = { queryStatus: "STARTED" };
@@ -200,7 +201,7 @@ describe("E2E: car-sharing monolith (in-process gateway, no cluster, stub Tempor
         // without Docker, and a STUB Temporal client so StartTrip's success path
         // AND GetTrip run without a live Temporal.
         const topology = resolveTopology("*");
-        const db = await makeTestDb();
+        db = await makeTestDb();
         const keypair = await generateRsaTestKeypair();
         // Bind the JWKS server BEFORE buildServer so the first key fetch succeeds.
         jwks = await startTestJwksServer(keypair.publicJwk);
@@ -255,7 +256,9 @@ describe("E2E: car-sharing monolith (in-process gateway, no cluster, stub Tempor
         assert.equal(server.hasService(BillingService), true);
     });
 
-    it("StartTrip (authenticated): pre-checks fleet availability then STARTS the workflow", async () => {
+    it("StartTrip (authenticated): pre-checks fleet availability then STARTS the workflow", async (t) => {
+        const reads = t.mock.method(db, "select");
+        const signed = internalAuth.trips.signedMethods.length;
         // The pre-check is an in-process ctx.call to the INTERNAL
         // FleetService/GetVehicle. It only gets through because the monolith
         // signs it as trips via outgoingInterceptors — the in-process transport
@@ -272,6 +275,8 @@ describe("E2E: car-sharing monolith (in-process gateway, no cluster, stub Tempor
         assert.equal(res.trip?.status, "STARTED");
         assert.ok(res.trip?.id.startsWith("trip-"));
         assert.equal(res.workflowId, res.trip?.id);
+        assert.equal(reads.mock.callCount(), 1);
+        assert.deepEqual(internalAuth.trips.signedMethods.slice(signed), ["fleet.v1.FleetService/GetVehicle"]);
 
         // Exactly one workflow was started, of the right type, keyed by trip id.
         assert.equal(starts.length, before + 1);
@@ -421,10 +426,14 @@ describe("E2E: car-sharing monolith (in-process gateway, no cluster, stub Tempor
             const tokenB = await mint({ sub: "user-B", roles: ["rider"] });
             const started = await trips.startTrip(create(StartTripRequestSchema, { vehicleId: "v-001" }), { headers: { Authorization: `Bearer ${tokenA}` } });
             handleBehaviour = { queryStatus: "STARTED" };
-            const foreign = await trips.getTrip(create(GetTripRequestSchema, { tripId: started.trip?.id ?? "" }), { headers: { Authorization: `Bearer ${tokenB}` } }).catch((err: unknown) => err);
+            const foreign = await trips
+                .getTrip(create(GetTripRequestSchema, { tripId: started.trip?.id ?? "" }), { headers: { Authorization: `Bearer ${tokenB}` } })
+                .catch((err: unknown) => err);
 
             handleBehaviour = { describeError: "not-found" };
-            const unknown = await trips.getTrip(create(GetTripRequestSchema, { tripId: "trip-no-such" }), { headers: { Authorization: `Bearer ${tokenB}` } }).catch((err: unknown) => err);
+            const unknown = await trips
+                .getTrip(create(GetTripRequestSchema, { tripId: "trip-no-such" }), { headers: { Authorization: `Bearer ${tokenB}` } })
+                .catch((err: unknown) => err);
 
             assert.ok(foreign instanceof ConnectError && unknown instanceof ConnectError);
             assert.equal(foreign.code, Code.NotFound);
@@ -464,7 +473,9 @@ describe("E2E: car-sharing monolith (in-process gateway, no cluster, stub Tempor
         assert.equal(starts.length, before);
     });
 
-    it("StartTrip with an UNKNOWN vehicle surfaces Code.NotFound BEFORE the workflow starts", async () => {
+    it("StartTrip with an UNKNOWN vehicle surfaces Code.NotFound BEFORE the workflow starts", async (t) => {
+        const reads = t.mock.method(db, "select");
+        const signed = internalAuth.trips.signedMethods.length;
         // The fleet's NotFound travels back through TripService's pre-check
         // ctx.call and out to the external gRPC client.
         const before = starts.length;
@@ -475,9 +486,13 @@ describe("E2E: car-sharing monolith (in-process gateway, no cluster, stub Tempor
             (err: unknown) => err instanceof ConnectError && err.code === Code.NotFound,
         );
         assert.equal(starts.length, before);
+        assert.equal(reads.mock.callCount(), 1);
+        assert.deepEqual(internalAuth.trips.signedMethods.slice(signed), ["fleet.v1.FleetService/GetVehicle"]);
     });
 
-    it("gateway auth: StartTrip with NO token is rejected as Unauthenticated", async () => {
+    it("gateway auth: StartTrip with NO token is rejected as Unauthenticated", async (t) => {
+        const reads = t.mock.method(db, "select");
+        const signed = internalAuth.trips.signedMethods.length;
         const before = starts.length;
         await assert.rejects(
             trips.startTrip(create(StartTripRequestSchema, { vehicleId: "v-001" })),
@@ -485,6 +500,8 @@ describe("E2E: car-sharing monolith (in-process gateway, no cluster, stub Tempor
         );
         // No handler ran, so no workflow started.
         assert.equal(starts.length, before);
+        assert.equal(internalAuth.trips.signedMethods.length, signed);
+        assert.equal(reads.mock.callCount(), 0);
     });
 
     it("gateway auth: StartTrip with an INVALID token is rejected as Unauthenticated", async () => {
@@ -566,10 +583,7 @@ describe("E2E: car-sharing monolith (in-process gateway, no cluster, stub Tempor
         // In-process dispatch runs the same server chain; being local is not
         // proof of trust, so an unsigned local call is rejected like a remote one.
         const fleet = server.localClient(FleetService);
-        await assert.rejects(
-            fleet.getVehicle({ id: "v-002" }),
-            (err: unknown) => err instanceof ConnectError && err.code === Code.Unauthenticated,
-        );
+        await assert.rejects(fleet.getVehicle({ id: "v-002" }), (err: unknown) => err instanceof ConnectError && err.code === Code.Unauthenticated);
     });
 
     it("internal auth: a token claiming the worker issuer but signed with an unpublished key is Unauthenticated", async () => {
@@ -607,8 +621,7 @@ describe("E2E: car-sharing monolith (in-process gateway, no cluster, stub Tempor
 
     it("internal auth: a trusted issuer's token authenticates, but the same token EXPIRED or for another AUDIENCE is Unauthenticated", async () => {
         const billing = createClient(BillingService, createGrpcTransport({ baseUrl }));
-        const openTabWith = (token: string) =>
-            billing.openTab(create(OpenTabRequestSchema, { tripId: "trip-claims" }), { headers: { [INTERNAL_TOKEN_HEADER]: token } });
+        const openTabWith = (token: string) => billing.openTab(create(OpenTabRequestSchema, { tripId: "trip-claims" }), { headers: { [INTERNAL_TOKEN_HEADER]: token } });
 
         // Control: with correct claims this key IS authenticated — the call gets
         // past authentication and stops at authorization (the test issuer is not
