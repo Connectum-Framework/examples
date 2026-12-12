@@ -1,0 +1,10 @@
+desc: Read the anonymous StartTrip case as runn variables
+vars:
+  trip: json://../../node_modules/anonymous-trip.json
+steps:
+  readInput:
+    test: |
+      vars.trip.request.vehicleId == "v-001"
+      && vars.trip.replay.seed == 42
+      && vars.trip.expected.code == 16
+      && vars.trip.expected.message == "Missing credentials"

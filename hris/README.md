@@ -300,6 +300,7 @@ tests/
   e2e/broadcast.test.ts              # EmployeeOnboarded reaches every reactor (MemoryAdapter)
   e2e/directory.test.ts              # DirectoryService persistence e2e (real gRPC client)
   e2e/onboarding.test.ts             # onboarding edge — pre-check + start (stub Temporal)
+  e2e/activationRetry.test.ts        # committed activation, lost reply and replay
   activity/activities.test.ts        # real activities ↔ RPC wiring + compensation idempotency
   workflow/onboardingWorkflow.test.ts# saga orchestration + LIFO compensation (time-skipping)
   workflow/replay.test.ts            # a run recorded before the EmployeeOnboarded step replays on today's code
@@ -497,6 +498,16 @@ The e2e files share the same PGlite setup (`tests/helpers/db.ts`, which migrates
   over a **real gRPC client**: `GetEmployee` (incl. `NOT_FOUND`), streaming
   `ListEmployees` with the `department` and org-chart `manager_id` filters, and
   cursor pagination.
+- `tests/e2e/activationRetry.test.ts` — a client interceptor discards the first
+  successful `ActivateEmployee` reply before the caller sees it. The test reads
+  PGlite after the commit and after an identical retry. Only the selected
+  employee changes from `onboarding` to `active`. The test reports both
+  `updatedAt` values separately because this audit field can change on retry.
+  The recording adapter expects zero publications from activation.
+  A separate control publishes `EmployeeOnboarded` twice to show that a
+  one-publication expectation fails even with identical results. That event
+  belongs to the onboarding activity, which can publish again on retry.
+  A missing observer makes the count inconclusive.
 - `tests/e2e/onboarding.test.ts` — the onboarding gateway: a free id passes the
   inverted pre-check and starts the saga (stub Temporal client); an already-taken
   id is rejected with `AlreadyExists` **before** Temporal; with no client the
