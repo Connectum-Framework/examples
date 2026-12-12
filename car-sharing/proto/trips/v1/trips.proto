@@ -75,7 +75,10 @@ message StartTripRequest {
   // its number and name stay reserved so they are never reused.
   reserved 1;
   reserved "user_id";
-  string vehicle_id = 2 [(buf.validate.field).string.min_len = 1];
+  string vehicle_id = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.min_len = 1
+  ];
 }
 
 message StartTripResponse {

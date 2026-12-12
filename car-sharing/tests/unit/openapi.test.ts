@@ -15,5 +15,7 @@ test("the StartTrip schema exposes the vehicle ID constraint alongside bearer au
     assert.deepEqual(operation.security, [{ bearerAuth: [] }]);
     assert.equal(spec.components.securitySchemes.bearerAuth.scheme, "bearer");
     assert.equal(operation.requestBody.content["application/json"].schema.$ref, "#/components/schemas/trips.v1.StartTripRequest");
-    assert.equal(spec.components.schemas["trips.v1.StartTripRequest"].properties.vehicleId.minLength, 1);
+    const request = spec.components.schemas["trips.v1.StartTripRequest"];
+    assert.deepEqual(request.required, ["vehicleId"]);
+    assert.equal(request.properties.vehicleId.minLength, 1);
 });

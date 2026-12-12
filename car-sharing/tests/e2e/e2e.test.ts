@@ -461,25 +461,27 @@ describe("E2E: car-sharing monolith (in-process gateway, no cluster, stub Tempor
         });
     });
 
-    it("StartTrip rejects an empty vehicle ID before the fleet lookup or workflow start", async (t) => {
+    it("StartTrip rejects a missing or empty vehicle ID before the fleet lookup or workflow start", async (t) => {
         const reads = t.mock.method(db, "select");
         const before = starts.length;
         const signed = internalAuth.trips.signedMethods.length;
-        await assert.rejects(
-            trips.startTrip(create(StartTripRequestSchema, { vehicleId: "" }), {
-                headers: { Authorization: `Bearer ${userToken}` },
-            }),
-            (err: unknown) => {
-                assert.ok(err instanceof ConnectError);
-                assert.equal(err.code, Code.InvalidArgument);
-                assert.equal(err.details.length, 1);
-                const violations = err.findDetails(ViolationsSchema).flatMap((detail) => detail.violations);
-                assert.deepEqual(violations.map((v) => [v.field?.elements.map((e) => e.fieldName), v.ruleId]), [
-                    [["vehicle_id"], "string.min_len"],
-                ]);
-                return true;
-            },
-        );
+        for (const input of [{}, { vehicleId: "" }]) {
+            await assert.rejects(
+                trips.startTrip(create(StartTripRequestSchema, input), {
+                    headers: { Authorization: `Bearer ${userToken}` },
+                }),
+                (err: unknown) => {
+                    assert.ok(err instanceof ConnectError);
+                    assert.equal(err.code, Code.InvalidArgument);
+                    assert.equal(err.details.length, 1);
+                    const violations = err.findDetails(ViolationsSchema).flatMap((detail) => detail.violations);
+                    assert.deepEqual(violations.map((v) => [v.field?.elements.map((e) => e.fieldName), v.ruleId]), [
+                        [["vehicle_id"], "required"],
+                    ]);
+                    return true;
+                },
+            );
+        }
         assert.equal(starts.length, before);
         assert.equal(reads.mock.callCount(), 0);
         assert.equal(internalAuth.trips.signedMethods.length, signed);

@@ -586,9 +586,9 @@ the pinned Protovalidate dependency on the first run. OpenAPI generation has two
    [`protoc-gen-connect-openapi`](https://github.com/sudorandom/protoc-gen-connect-openapi)
    (buf remote plugin) → OpenAPI v3.1 for the Connect API under `openapi/`.
    Keep `features=connectrpc;protovalidate` to include supported validation rules.
-   For example, `StartTripRequest.vehicle_id` declares `string.min_len = 1`
-   in [trips.proto](proto/trips/v1/trips.proto). The schema exposes `minLength: 1`
-   on `vehicleId`. An empty ID returns `InvalidArgument` with a
+   For example, `StartTripRequest.vehicle_id` declares `required = true` and
+   `string.min_len = 1` in [trips.proto](proto/trips/v1/trips.proto). The request
+   schema requires `vehicleId` and sets `minLength: 1`. A missing or empty ID returns `InvalidArgument` with a
    `buf.validate.Violations` detail before the fleet lookup. An unknown nonempty
    ID still returns `NotFound`.
 2. **Authz overlay** — `scripts/openapi-authz.ts` reads the `connectum.auth.v1`

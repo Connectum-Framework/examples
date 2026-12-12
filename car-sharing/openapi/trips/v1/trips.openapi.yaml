@@ -334,6 +334,8 @@ components:
           title: vehicle_id
           minLength: 1
       title: StartTripRequest
+      required:
+        - vehicleId
       additionalProperties: false
     trips.v1.StartTripResponse:
       type: object
