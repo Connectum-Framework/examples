@@ -480,6 +480,9 @@ DATABASE_URL=postgresql://hris:hris@localhost:5432/hris PORT=5004 SERVICES=acces
 
 ## Testing note
 
+Run `pnpm sdk:check` after `pnpm buf:generate` to compare a [local TimeOff SDK](sdk/README.md)
+with direct generation from the same descriptor in two independent TypeScript projects.
+
 The e2e suite runs the **monolith** with an in-memory EventBus adapter and a
 PGlite (in-process Postgres) database injected via `buildServer({ db })` — no
 Docker, no NATS, no Postgres container. Because the in-memory adapter delivers
