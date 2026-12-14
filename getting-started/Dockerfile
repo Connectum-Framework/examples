@@ -9,7 +9,7 @@
 # `example-e2e` workflow in the connectum repository.
 
 # ── build: full dependencies, then generate the proto code ──────────────────
-FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS build
+FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS build
 WORKDIR /app
 COPY package.json ./
 # No lockfile is committed for this example: deps resolve from the caret (^) ranges in
@@ -23,13 +23,13 @@ COPY proto/ ./proto/
 RUN npx buf generate
 
 # ── deps: production dependencies only ──────────────────────────────────────
-FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS deps
+FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS deps
 WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund
 
 # ── runtime ─────────────────────────────────────────────────────────────────
-FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS runtime
+FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS runtime
 # curl, not wget: this service serves plaintext h2c (`allowHTTP1: false`), and wget
 # speaks HTTP/1.1 only. Against an h2c listener `wget --spider` gets an empty status
 # line yet still exits 0, so it would report a dead or NOT_SERVING service as healthy.
