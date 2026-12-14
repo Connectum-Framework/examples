@@ -4,7 +4,7 @@
 # — no build step, no --experimental flags.
 
 # ── deps: install production node_modules ───────────────────────────────────
-FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS deps
+FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS deps
 # pnpm is pinned to the version that writes the committed pnpm-lock.yaml, so the
 # frozen install below reads the lockfile exactly as it was produced.
 RUN npm install -g pnpm@12.4.1
@@ -19,7 +19,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile --prod
 
 # ── runtime: copy deps + source + generated proto code ──────────────────────
-FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS runtime
+FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS runtime
 # curl, not wget: the default posture is plaintext h2c (`allowHTTP1: false`),
 # and wget speaks HTTP/1.1 only. Against an h2c listener `wget --spider` gets an
 # empty status line yet still exits 0 -- it would report a dead or NOT_SERVING
