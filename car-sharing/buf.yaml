@@ -10,8 +10,10 @@ modules:
   # The events options.proto (connectum.events.v1.event), shipped inside
   # @connectum/events. Declared as a workspace module so the
   # `import "connectum/events/v1/options.proto"` in trip_events.proto resolves —
-  # the same mechanism as the auth module above (no BSR / vendoring).
+  # the same mechanism as the auth module above.
   - path: node_modules/@connectum/events/proto
+deps:
+  - buf.build/bufbuild/protovalidate
 lint:
   use:
     - STANDARD

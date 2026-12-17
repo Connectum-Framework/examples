@@ -1,7 +1,7 @@
 version: v2
 clean: true
 # Separate template for the OpenAPI BASE spec, kept apart from buf.gen.yaml so the
-# network-dependent remote plugin never runs during the offline `buf:generate`
+# network-dependent remote plugin never runs during local `buf:generate`
 # (TS codegen). `inputs: proto` limits generation to this example's own services
 # (the connectum/auth options module is still resolved as a workspace import, but
 # not itself emitted). Run via `pnpm openapi`, which then applies the Connectum
@@ -19,4 +19,4 @@ plugins:
     out: openapi
     opt:
       - format=yaml
-      - features=connectrpc
+      - features=connectrpc;protovalidate

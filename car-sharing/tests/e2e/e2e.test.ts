@@ -59,6 +59,7 @@ import type { Server } from "@connectum/core";
 import { QueryNotRegisteredError, QueryRejectedError, WorkflowNotFoundError } from "@temporalio/client";
 import { generateKeyPair, SignJWT } from "jose";
 import { JWT_AUDIENCE, JWT_ISSUER } from "#auth.ts";
+import { ViolationsSchema } from "#gen/buf/validate/validate_pb.ts";
 import { BillingService, OpenTabRequestSchema, SettleRequestSchema } from "#gen/billing/v1/billing_pb.ts";
 import { FleetService } from "#gen/fleet/v1/fleet_pb.ts";
 import { GetTripRequestSchema, RecordTripRequestSchema, StartTripRequestSchema, TripService } from "#gen/trips/v1/trips_pb.ts";
@@ -458,6 +459,32 @@ describe("E2E: car-sharing monolith (in-process gateway, no cluster, stub Tempor
             );
             assert.equal(starts.length, before);
         });
+    });
+
+    it("StartTrip rejects a missing or empty vehicle ID before the fleet lookup or workflow start", async (t) => {
+        const reads = t.mock.method(db, "select");
+        const before = starts.length;
+        const signed = internalAuth.trips.signedMethods.length;
+        for (const input of [{}, { vehicleId: "" }]) {
+            await assert.rejects(
+                trips.startTrip(create(StartTripRequestSchema, input), {
+                    headers: { Authorization: `Bearer ${userToken}` },
+                }),
+                (err: unknown) => {
+                    assert.ok(err instanceof ConnectError);
+                    assert.equal(err.code, Code.InvalidArgument);
+                    assert.equal(err.details.length, 1);
+                    const violations = err.findDetails(ViolationsSchema).flatMap((detail) => detail.violations);
+                    assert.deepEqual(violations.map((v) => [v.field?.elements.map((e) => e.fieldName), v.ruleId]), [
+                        [["vehicle_id"], "required"],
+                    ]);
+                    return true;
+                },
+            );
+        }
+        assert.equal(starts.length, before);
+        assert.equal(reads.mock.callCount(), 0);
+        assert.equal(internalAuth.trips.signedMethods.length, signed);
     });
 
     it("StartTrip with an UNAVAILABLE vehicle is FailedPrecondition BEFORE the workflow starts", async () => {

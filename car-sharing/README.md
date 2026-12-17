@@ -579,11 +579,18 @@ so the two cannot drift. Generate it with:
 pnpm openapi   # buf generate (base) → scripts/openapi-authz.ts (authz overlay)
 ```
 
-Two steps, decoupled from the offline `pnpm buf:generate`:
+Run `pnpm buf:generate` first to refresh the TypeScript descriptors. Buf downloads
+the pinned Protovalidate dependency on the first run. OpenAPI generation has two steps:
 
 1. **Base spec** — `buf.gen.openapi.yaml` runs
    [`protoc-gen-connect-openapi`](https://github.com/sudorandom/protoc-gen-connect-openapi)
    (buf remote plugin) → OpenAPI v3.1 for the Connect API under `openapi/`.
+   Keep `features=connectrpc;protovalidate` to include supported validation rules.
+   For example, `StartTripRequest.vehicle_id` declares `required = true` and
+   `string.min_len = 1` in [trips.proto](proto/trips/v1/trips.proto). The request
+   schema requires `vehicleId` and sets `minLength: 1`. A missing or empty ID returns `InvalidArgument` with a
+   `buf.validate.Violations` detail before the fleet lookup. An unknown nonempty
+   ID still returns `NotFound`.
 2. **Authz overlay** — `scripts/openapi-authz.ts` reads the `connectum.auth.v1`
    options via **`resolveMethodAuth`** (the *same* reader the runtime
    `createProtoAuthzInterceptor` uses) and injects, per operation:
