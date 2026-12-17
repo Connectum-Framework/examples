@@ -33,6 +33,7 @@ Runnable examples demonstrating Connectum features — from a one-service [quick
 | Example | What it demonstrates |
 |---------|----------------------|
 | [getting-started](getting-started/) | One service with `defineService`, health checks, reflection, default interceptors and graceful shutdown; Node.js, Bun and tsx run scripts |
+| [with-capnp](with-capnp/) | One process and one entry port for Connect, gRPC, gRPC-Web and native Cap’n Proto RPC on Node.js or Bun |
 | [performance-test-server](performance-test-server/) | k6 benchmarking across six server configurations on ports 8080–8085; the OTLP export server on 8085 is opt-in |
 | [extensions/redact](extensions/redact/) | Example interceptor that redacts fields marked with custom protobuf option stubs |
 | [interceptors/jwt](interceptors/jwt/) | Client interceptor that adds a Bearer token to outgoing RPCs |
