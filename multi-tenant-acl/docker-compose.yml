@@ -1,0 +1,249 @@
+# The whole stack: Zitadel (identity), SpiceDB (access graph), Postgres (objects)
+# and the task board server.
+#
+#   pnpm install && pnpm buf:generate      # gen/ is copied into the image
+#   docker compose -p mtacl up -d --wait   # builds the image, starts everything
+#   docker compose -p mtacl --profile test run --rm runn   # end-to-end scenarios
+#   docker compose -p mtacl down -v
+#
+# Every secret here is a DEMO value with a default, overridable from `.env` (see
+# .env.example). They protect nothing: the stack is for a laptop.
+#
+# Everything talks over the compose network with Zitadel's host name `zitadel`,
+# because Zitadel serves only the instance whose ExternalDomain matches the Host
+# header, and the tokens it issues carry that name as `iss`. A client on the host
+# would send `localhost` and not match, so Zitadel is not published; reach it with
+# `docker compose run` (see README).
+
+name: mtacl
+
+x-app-image: &app-image
+    build: .
+    image: mtacl-taskboard:local
+
+services:
+    # -- Zitadel ----------------------------------------------------------------
+    zitadel-db:
+        image: postgres:17-alpine
+        environment:
+            POSTGRES_USER: postgres
+            POSTGRES_PASSWORD: ${ZITADEL_DB_PASSWORD:-demo-zitadel-db-password}
+            POSTGRES_DB: zitadel
+        volumes:
+            - zitadel-db-data:/var/lib/postgresql/data
+        healthcheck:
+            test: ["CMD-SHELL", "pg_isready -U postgres -d zitadel"]
+            interval: 5s
+            timeout: 5s
+            retries: 20
+            start_period: 5s
+
+    zitadel:
+        image: ghcr.io/zitadel/zitadel:v4.20.5
+        # Root so Zitadel can write the PAT into the freshly created volume.
+        user: "0"
+        command: start-from-init --masterkey "${ZITADEL_MASTERKEY:-demo-masterkey-0123456789abcdef!}"
+        environment:
+            ZITADEL_PORT: "8080"
+            ZITADEL_EXTERNALDOMAIN: zitadel
+            ZITADEL_EXTERNALPORT: "8080"
+            ZITADEL_EXTERNALSECURE: "false"
+            ZITADEL_TLS_ENABLED: "false"
+            ZITADEL_DATABASE_POSTGRES_DSN: postgresql://postgres:${ZITADEL_DB_PASSWORD:-demo-zitadel-db-password}@zitadel-db:5432/zitadel?sslmode=disable
+            # The first instance gets a machine user with a personal access token;
+            # the bootstrap uses it to create the project and the demo accounts.
+            ZITADEL_FIRSTINSTANCE_PATPATH: /zitadel/pat/admin.pat
+            ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_USERNAME: bootstrap-admin
+            ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_NAME: Bootstrap Admin
+            ZITADEL_FIRSTINSTANCE_ORG_MACHINE_PAT_EXPIRATIONDATE: "2030-01-01T00:00:00Z"
+            # No login container: the example only uses machine users, which need no
+            # login UI.
+            ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_REQUIRED: "false"
+        volumes:
+            - zitadel-pat:/zitadel/pat:rw
+        healthcheck:
+            test: ["CMD", "/app/zitadel", "ready"]
+            interval: 5s
+            timeout: 10s
+            retries: 30
+            start_period: 15s
+        depends_on:
+            zitadel-db:
+                condition: service_healthy
+
+    # One-shot: creates the project and the demo accounts, writes project.json and
+    # users.json into the `bootstrap` volume, exits 0.
+    zitadel-bootstrap:
+        <<: *app-image
+        command: ["node", "scripts/bootstrap-zitadel.ts"]
+        environment:
+            ZITADEL_URL: http://zitadel:8080
+            ZITADEL_PAT_FILE: /pat/admin.pat
+            BOOTSTRAP_OUT: /bootstrap
+        volumes:
+            - zitadel-pat:/pat:ro
+            - bootstrap:/bootstrap
+        # The image probes an HTTP server this one-shot does not run.
+        healthcheck:
+            disable: true
+        restart: "no"
+        depends_on:
+            zitadel:
+                condition: service_healthy
+
+    # -- SpiceDB ------------------------------------------------------------------
+    spicedb-db:
+        image: postgres:17-alpine
+        environment:
+            POSTGRES_USER: spicedb
+            POSTGRES_PASSWORD: ${SPICEDB_DB_PASSWORD:-demo-spicedb-db-password}
+            POSTGRES_DB: spicedb
+        volumes:
+            - spicedb-db-data:/var/lib/postgresql/data
+        healthcheck:
+            test: ["CMD-SHELL", "pg_isready -U spicedb -d spicedb"]
+            interval: 5s
+            timeout: 5s
+            retries: 20
+            start_period: 5s
+
+    spicedb-migrate:
+        image: authzed/spicedb:v1.57.1
+        command: ["migrate", "head"]
+        environment:
+            SPICEDB_DATASTORE_ENGINE: postgres
+            SPICEDB_DATASTORE_CONN_URI: postgres://spicedb:${SPICEDB_DB_PASSWORD:-demo-spicedb-db-password}@spicedb-db:5432/spicedb?sslmode=disable
+        restart: "no"
+        depends_on:
+            spicedb-db:
+                condition: service_healthy
+
+    spicedb:
+        image: authzed/spicedb:v1.57.1
+        command: ["serve"]
+        environment:
+            SPICEDB_DATASTORE_ENGINE: postgres
+            SPICEDB_DATASTORE_CONN_URI: postgres://spicedb:${SPICEDB_DB_PASSWORD:-demo-spicedb-db-password}@spicedb-db:5432/spicedb?sslmode=disable
+            SPICEDB_GRPC_PRESHARED_KEY: ${SPICEDB_PRESHARED_KEY:-demo-spicedb-preshared-key}
+        # The image has no shell; it ships grpc_health_probe for exactly this.
+        healthcheck:
+            test: ["CMD", "grpc_health_probe", "-addr=localhost:50051"]
+            interval: 5s
+            timeout: 5s
+            retries: 20
+            start_period: 5s
+        depends_on:
+            spicedb-migrate:
+                condition: service_completed_successfully
+
+    # One-shot: writes the access model. A repeated run replaces the schema with the
+    # same text.
+    spicedb-init:
+        image: authzed/zed:v1.2.1
+        command:
+            - schema
+            - write
+            - /schema.zed
+            - --endpoint
+            - spicedb:50051
+            - --token
+            - ${SPICEDB_PRESHARED_KEY:-demo-spicedb-preshared-key}
+            - --insecure
+        volumes:
+            - ./spicedb/schema.zed:/schema.zed:ro
+        restart: "no"
+        depends_on:
+            spicedb:
+                condition: service_healthy
+
+    # -- Application ----------------------------------------------------------------
+    app-db:
+        image: postgres:17-alpine
+        environment:
+            POSTGRES_USER: taskboard
+            POSTGRES_PASSWORD: ${APP_DB_PASSWORD:-demo-app-db-password}
+            POSTGRES_DB: taskboard
+        volumes:
+            - app-db-data:/var/lib/postgresql/data
+        healthcheck:
+            test: ["CMD-SHELL", "pg_isready -U taskboard -d taskboard"]
+            interval: 5s
+            timeout: 5s
+            retries: 20
+            start_period: 5s
+
+    # One-shot: applies the versioned SQL from `drizzle/`. The binary is called
+    # directly because `pnpm run` would re-check dependencies at start.
+    app-migrate:
+        <<: *app-image
+        command: ["node_modules/.bin/drizzle-kit", "migrate"]
+        environment:
+            DATABASE_URL: postgresql://taskboard:${APP_DB_PASSWORD:-demo-app-db-password}@app-db:5432/taskboard
+        healthcheck:
+            disable: true
+        restart: "no"
+        depends_on:
+            app-db:
+                condition: service_healthy
+
+    app:
+        <<: *app-image
+        environment:
+            PORT: "5000"
+            DATABASE_URL: postgresql://taskboard:${APP_DB_PASSWORD:-demo-app-db-password}@app-db:5432/taskboard
+            ZITADEL_ISSUER: http://zitadel:8080
+            ZITADEL_JWKS_URI: http://zitadel:8080/oauth/v2/keys
+            ZITADEL_PROJECT_FILE: /bootstrap/project.json
+            SPICEDB_ENDPOINT: http://spicedb:50051
+            SPICEDB_PRESHARED_KEY: ${SPICEDB_PRESHARED_KEY:-demo-spicedb-preshared-key}
+        ports:
+            - "127.0.0.1:${APP_PORT:-5000}:5000"
+        volumes:
+            - bootstrap:/bootstrap:ro
+        depends_on:
+            app-migrate:
+                condition: service_completed_successfully
+            zitadel-bootstrap:
+                condition: service_completed_successfully
+            spicedb-init:
+                condition: service_completed_successfully
+
+    # -- End-to-end scenarios (not started by `up`) ---------------------------------
+    # Runs every runbook of `runbooks/*.yml` against the live stack. Shared steps live
+    # in `runbooks/lib/`, which the glob does not match. Each runbook creates its own
+    # organization, so the order of the runbooks does not matter.
+    #
+    # The scopes let the runbooks read `users.json` and `project.json` from the
+    # bootstrap volume (outside the working directory) and run `base64` to decode the
+    # claims of a token.
+    #
+    # `runbooks/outage.yml` is in the glob but skips itself unless `OUTAGE_PHASE` is set:
+    # that scenario has to stop SpiceDB between its phases, which a container without
+    # the Docker CLI cannot do, so `scripts/outage-check.sh` drives it. The `/state`
+    # volume carries the ids from one phase to the next.
+    runn:
+        image: ghcr.io/k1low/runn:v1.11.2
+        profiles: ["test"]
+        command: ["run", "--verbose", "/runbooks/*.yml"]
+        working_dir: /runbooks
+        environment:
+            APP_ADDR: app:5000
+            ZITADEL_URL: http://zitadel:8080
+            USERS_FILE: /bootstrap/users.json
+            PROJECT_FILE: /bootstrap/project.json
+            RUNN_SCOPES: read:parent,run:exec
+        volumes:
+            - ./runbooks:/runbooks:ro
+            - bootstrap:/bootstrap:ro
+            - outage-state:/state
+        depends_on:
+            app:
+                condition: service_healthy
+
+volumes:
+    zitadel-db-data:
+    zitadel-pat:
+    spicedb-db-data:
+    app-db-data:
+    bootstrap:
+    outage-state:

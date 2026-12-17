@@ -1,0 +1,312 @@
+desc: Who may grant - FULL on the object, FULL that reaches the subtree for nested grants, subjects of the same organization only
+# gRPC codes: OK 0, INVALID_ARGUMENT 3, NOT_FOUND 5, PERMISSION_DENIED 7.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+            carol: steps.tokens.carol.bearer
+            carolId: steps.tokens.carol.sub
+            dave: steps.tokens.dave.bearer
+            daveId: steps.tokens.dave.sub
+            erin: steps.tokens.erin.bearer
+            erinId: steps.tokens.erin.sub
+            frankId: steps.tokens.frank.sub
+
+    org:
+        desc: alice creates organization A
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Granting }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ bobId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    carol_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ carolId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    dave_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ daveId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    erin_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ erinId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    project:
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Roadmap }
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+    task:
+        desc: A task directly under the project
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Shared }
+        bind:
+            taskId: current.res.message.task.id
+        test: current.res.status == 0
+    bob_work:
+        desc: bob holds WORK on the task
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_WORK },
+                    }
+        test: current.res.status == 0
+    carol_local_full:
+        desc: carol holds FULL on the project, without include_nested
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" },
+                        grant: { subject: { user_id: "{{ carolId }}" }, level: ACCESS_LEVEL_FULL },
+                    }
+        test: current.res.status == 0
+    erin_nested_full:
+        desc: erin holds FULL on the project, with include_nested
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" },
+                        grant: { subject: { user_id: "{{ erinId }}" }, level: ACCESS_LEVEL_FULL, include_nested: true },
+                    }
+        test: current.res.status == 0
+
+    # -- Scenario: WORK holder tries to grant -----------------------------------------------------------
+    work_grants:
+        desc: The WORK holder grants READ on the task to another member
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ daveId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 7
+    work_revokes:
+        desc: The WORK holder cannot revoke either
+        app:
+            taskboard.v1.AccessService/RevokeAccess:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_WORK },
+                    }
+        test: current.res.status == 7
+    work_lists:
+        desc: The WORK holder cannot list the grants
+        app:
+            taskboard.v1.AccessService/ListGrants:
+                headers: { authorization: "{{ bob }}" }
+                message: { object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 7
+    nothing_granted:
+        desc: dave got nothing from the refused grant
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ dave }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 5
+
+    # -- Scenario: local FULL cannot hand out the subtree -----------------------------------------------
+    local_full_nested:
+        desc: The local FULL holder grants READ with include_nested on the project
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ carol }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" },
+                        grant: { subject: { user_id: "{{ daveId }}" }, level: ACCESS_LEVEL_READ, include_nested: true },
+                    }
+        test: current.res.status == 7
+    local_full_nested_revoke:
+        desc: Revoking a nested grant needs the same reach
+        app:
+            taskboard.v1.AccessService/RevokeAccess:
+                headers: { authorization: "{{ carol }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" },
+                        grant: { subject: { user_id: "{{ erinId }}" }, level: ACCESS_LEVEL_FULL, include_nested: true },
+                    }
+        test: current.res.status == 7
+    nested_not_stored:
+        desc: Nothing was stored for dave
+        app:
+            taskboard.v1.AccessService/ListGrants:
+                headers: { authorization: "{{ alice }}" }
+                message: { object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" } }
+        test: |
+            current.res.status == 0
+            && !any(current.res.message.grants, {#.subject.user_id == daveId})
+            && any(current.res.message.grants, {#.subject.user_id == erinId && #.include_nested})
+    local_full_local:
+        desc: Control - the same holder grants READ on the project alone
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ carol }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" },
+                        grant: { subject: { user_id: "{{ daveId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    local_grant_works:
+        desc: dave reads the project through that local grant
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ dave }}" }
+                message: { project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" } }
+        test: current.res.status == 0
+    nested_full_nested:
+        desc: Control - the nested FULL holder grants READ with include_nested
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ erin }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" },
+                        grant: { subject: { user_id: "{{ daveId }}" }, level: ACCESS_LEVEL_READ, include_nested: true },
+                    }
+        test: current.res.status == 0
+    nested_grant_works:
+        desc: dave reads the task below the project through the nested grant
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ dave }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 0
+
+    # -- Scenario: subject from another organization -------------------------------------------------------
+    org_b:
+        desc: dave creates organization B with frank as its member and a team
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ dave }}" }
+                message: { name: Other tenant }
+        bind:
+            orgB: current.res.message.organization.id
+        test: current.res.status == 0
+    frank_in_b:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ dave }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgB }}" },
+                        user_id: "{{ frankId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    team_b:
+        app:
+            taskboard.v1.TeamService/CreateTeam:
+                headers: { authorization: "{{ dave }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgB }}" }, name: Foreign crew }
+        bind:
+            teamB: current.res.message.team.id
+        test: current.res.status == 0
+    before_count:
+        desc: The grants on the task before the foreign attempts
+        app:
+            taskboard.v1.AccessService/ListGrants:
+                headers: { authorization: "{{ alice }}" }
+                message: { object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        bind:
+            grantsBefore: len(current.res.message.grants)
+        test: current.res.status == 0
+    foreign_user:
+        desc: frank, a user of B who is not a member of A
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ frankId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 3
+    foreign_team:
+        desc: A team of B
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { team_id: "{{ teamB }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 3
+    foreign_by_full_holder:
+        desc: The same refusal for a FULL holder who is not an admin
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ erin }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { team_id: "{{ teamB }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 3
+    no_grant_stored:
+        desc: No grant was stored by any of the refused calls
+        app:
+            taskboard.v1.AccessService/ListGrants:
+                headers: { authorization: "{{ alice }}" }
+                message: { object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 0 && len(current.res.message.grants) == grantsBefore

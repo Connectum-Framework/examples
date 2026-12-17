@@ -1,0 +1,117 @@
+syntax = "proto3";
+
+package taskboard.v1;
+
+import "acl/v1/options.proto";
+import "connectum/auth/v1/options.proto";
+import "taskboard/v1/common.proto";
+
+// ProjectService manages projects, the roots of task trees.
+service ProjectService {
+  option (connectum.auth.v1.service_auth) = {default_policy: "allow"};
+
+  // CreateProject creates a project in the organization (admin only).
+  rpc CreateProject(CreateProjectRequest) returns (CreateProjectResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "is_admin"
+        ref_field: "organization"
+        object_types: "organization"
+      }
+    };
+  }
+
+  // GetProject returns one project the caller can read.
+  rpc GetProject(GetProjectRequest) returns (GetProjectResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "view"
+        ref_field: "project"
+        object_types: "project"
+      }
+    };
+  }
+
+  // ListProjects returns the projects of the organization the caller can read.
+  // The handler narrows the result, so the rule asks for identity only.
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse) {
+    option (acl.v1.method_acl) = {authenticated_only: true};
+  }
+
+  // UpdateProject changes the name and description (FULL).
+  rpc UpdateProject(UpdateProjectRequest) returns (UpdateProjectResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "full"
+        ref_field: "project"
+        object_types: "project"
+      }
+    };
+  }
+
+  // DeleteProject deletes the project, all its tasks and every grant on them
+  // (FULL).
+  rpc DeleteProject(DeleteProjectRequest) returns (DeleteProjectResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "full"
+        ref_field: "project"
+        object_types: "project"
+      }
+    };
+  }
+}
+
+message Project {
+  string id = 1;
+  string organization_id = 2;
+  string name = 3;
+  string description = 4;
+}
+
+message CreateProjectRequest {
+  // Must be of type ORGANIZATION.
+  ObjectRef organization = 1;
+  string name = 2;
+  string description = 3;
+}
+
+message CreateProjectResponse {
+  Project project = 1;
+}
+
+message GetProjectRequest {
+  // Must be of type PROJECT.
+  ObjectRef project = 1;
+}
+
+message GetProjectResponse {
+  Project project = 1;
+}
+
+message ListProjectsRequest {
+  // Must be of type ORGANIZATION.
+  ObjectRef organization = 1;
+}
+
+message ListProjectsResponse {
+  repeated Project projects = 1;
+}
+
+message UpdateProjectRequest {
+  // Must be of type PROJECT.
+  ObjectRef project = 1;
+  string name = 2;
+  string description = 3;
+}
+
+message UpdateProjectResponse {
+  Project project = 1;
+}
+
+message DeleteProjectRequest {
+  // Must be of type PROJECT.
+  ObjectRef project = 1;
+}
+
+message DeleteProjectResponse {}

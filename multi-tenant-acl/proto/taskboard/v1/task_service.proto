@@ -1,0 +1,199 @@
+syntax = "proto3";
+
+package taskboard.v1;
+
+import "acl/v1/options.proto";
+import "connectum/auth/v1/options.proto";
+import "taskboard/v1/common.proto";
+
+// TaskService manages tasks. A task sits under a project or under another task,
+// up to five levels: a task directly under a project is level 1.
+service TaskService {
+  option (connectum.auth.v1.service_auth) = {default_policy: "allow"};
+
+  // CreateTask creates a task under a project or a task. The caller needs the
+  // right to add children there: WORK with the add-children flag, or FULL.
+  // FAILED_PRECONDITION when the new task would be a sixth level.
+  rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "create_child"
+        ref_field: "parent"
+        object_types: ["project", "task"]
+      }
+    };
+  }
+
+  // GetTask returns one task the caller can read.
+  rpc GetTask(GetTaskRequest) returns (GetTaskResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "view"
+        ref_field: "task"
+        object_types: "task"
+      }
+    };
+  }
+
+  // ListChildren returns the direct children of a project or task that the
+  // caller can read. The caller must be able to read the parent itself.
+  rpc ListChildren(ListChildrenRequest) returns (ListChildrenResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "view"
+        ref_field: "parent"
+        object_types: ["project", "task"]
+      }
+    };
+  }
+
+  // ListAccessibleTasks returns every task of the organization the caller can
+  // read, including tasks whose parents the caller cannot read. The handler
+  // narrows the result, so the rule asks for identity only.
+  rpc ListAccessibleTasks(ListAccessibleTasksRequest) returns (ListAccessibleTasksResponse) {
+    option (acl.v1.method_acl) = {authenticated_only: true};
+  }
+
+  // SetStatus changes the task status (WORK).
+  rpc SetStatus(SetStatusRequest) returns (SetStatusResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "work"
+        ref_field: "task"
+        object_types: "task"
+      }
+    };
+  }
+
+  // Assign sets or clears the assignee (WORK). The assignee must be able to
+  // read the task, otherwise the call fails with FAILED_PRECONDITION.
+  rpc Assign(AssignRequest) returns (AssignResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "work"
+        ref_field: "task"
+        object_types: "task"
+      }
+    };
+  }
+
+  // UpdateTask changes the title and description (FULL).
+  rpc UpdateTask(UpdateTaskRequest) returns (UpdateTaskResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "full"
+        ref_field: "task"
+        object_types: "task"
+      }
+    };
+  }
+
+  // DeleteTask deletes the task, all its descendants and every grant on them
+  // (FULL).
+  rpc DeleteTask(DeleteTaskRequest) returns (DeleteTaskResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "full"
+        ref_field: "task"
+        object_types: "task"
+      }
+    };
+  }
+}
+
+enum TaskStatus {
+  TASK_STATUS_UNSPECIFIED = 0;
+  TASK_STATUS_TODO = 1;
+  TASK_STATUS_IN_PROGRESS = 2;
+  TASK_STATUS_DONE = 3;
+}
+
+message Task {
+  string id = 1;
+  string organization_id = 2;
+  string project_id = 3;
+  // Empty for a task placed directly under the project.
+  string parent_task_id = 4;
+  string title = 5;
+  string description = 6;
+  TaskStatus status = 7;
+  // Identity-provider subject of the assignee; empty when unassigned.
+  string assignee = 8;
+}
+
+message CreateTaskRequest {
+  // Type PROJECT or TASK.
+  ObjectRef parent = 1;
+  string title = 2;
+  string description = 3;
+}
+
+message CreateTaskResponse {
+  Task task = 1;
+}
+
+message GetTaskRequest {
+  // Must be of type TASK.
+  ObjectRef task = 1;
+}
+
+message GetTaskResponse {
+  Task task = 1;
+}
+
+message ListChildrenRequest {
+  // Type PROJECT or TASK.
+  ObjectRef parent = 1;
+}
+
+message ListChildrenResponse {
+  repeated Task tasks = 1;
+}
+
+message ListAccessibleTasksRequest {
+  // Must be of type ORGANIZATION.
+  ObjectRef organization = 1;
+}
+
+message ListAccessibleTasksResponse {
+  repeated Task tasks = 1;
+}
+
+message SetStatusRequest {
+  // Must be of type TASK.
+  ObjectRef task = 1;
+  TaskStatus status = 2;
+}
+
+message SetStatusResponse {
+  Task task = 1;
+}
+
+message AssignRequest {
+  // Must be of type TASK.
+  ObjectRef task = 1;
+  // Empty clears the assignee.
+  string assignee = 2;
+}
+
+message AssignResponse {
+  Task task = 1;
+}
+
+message UpdateTaskRequest {
+  // Must be of type TASK.
+  ObjectRef task = 1;
+  string title = 2;
+  string description = 3;
+}
+
+message UpdateTaskResponse {
+  Task task = 1;
+}
+
+message DeleteTaskRequest {
+  // Must be of type TASK.
+  ObjectRef task = 1;
+}
+
+message DeleteTaskResponse {}

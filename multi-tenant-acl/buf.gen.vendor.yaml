@@ -1,0 +1,34 @@
+version: v2
+# Clients for the two external systems. Run AFTER buf.gen.yaml: that template has
+# `clean: true` and wipes `gen/`.
+#
+# Both inputs are pinned, not left on a moving default: the generated client must
+# not change under the example without a reviewed bump. (buf.lock pins only
+# `deps`, not `inputs`, so the pin lives here.)
+clean: true
+inputs:
+    - module: buf.build/authzed/api:08aa27ccd6bc431fa09367aa1cbf3e03
+      types:
+          - authzed.api.v1.PermissionsService
+          - authzed.api.v1.SchemaService
+    # Zitadel is generated from its repository at the tag of the server the compose
+    # stack runs. The BSR `main` label is stale (January 2025) and has no
+    # project/v2 service, and the newest BSR label that carries it (v4.11.1) is
+    # older than the server.
+    - git_repo: https://github.com/zitadel/zitadel.git
+      tag: v4.20.5
+      subdir: proto
+      types:
+          - zitadel.user.v2.UserService
+          - zitadel.project.v2.ProjectService
+          - zitadel.org.v2.OrganizationService
+plugins:
+    - local: protoc-gen-es
+      out: gen/vendor
+      # Vendored modules import google/api, protoc-gen-openapiv2, validate. Without
+      # include_imports tsc fails with TS2307 on them.
+      include_imports: true
+      opt:
+          - target=ts
+          - import_extension=.ts
+          - erasable_syntax=true

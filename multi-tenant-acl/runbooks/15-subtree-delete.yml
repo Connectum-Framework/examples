@@ -1,0 +1,279 @@
+desc: Deleting a subtree removes its access - descendants go with their parent and the grants on them stop working
+# gRPC codes: OK 0, NOT_FOUND 5.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+            carol: steps.tokens.carol.bearer
+            carolId: steps.tokens.carol.sub
+            dave: steps.tokens.dave.bearer
+            daveId: steps.tokens.dave.sub
+
+    org:
+        desc: alice creates the organization
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Subtree delete }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ bobId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    carol_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ carolId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    dave_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ daveId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+
+    # The tree: project one -> parent -> (child, grandchild); project two -> lone task.
+    project_one:
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Project one }
+        bind:
+            projectOne: current.res.message.project.id
+        test: current.res.status == 0
+    parent:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectOne }}" }, title: Parent }
+        bind:
+            parentTask: current.res.message.task.id
+        test: current.res.status == 0
+    child:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ parentTask }}" }, title: Child }
+        bind:
+            childTask: current.res.message.task.id
+        test: current.res.status == 0
+    grandchild:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ childTask }}" }, title: Grandchild }
+        bind:
+            grandchildTask: current.res.message.task.id
+        test: current.res.status == 0
+    project_two:
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Project two }
+        bind:
+            projectTwo: current.res.message.project.id
+        test: current.res.status == 0
+    lone:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectTwo }}" }, title: Lone }
+        bind:
+            loneTask: current.res.message.task.id
+        test: current.res.status == 0
+    bob_on_child:
+        desc: bob holds READ on the child task
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ childTask }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    bob_on_grandchild:
+        desc: and on the grandchild
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ grandchildTask }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    carol_on_lone:
+        desc: carol holds READ on the lone task of project two
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ loneTask }}" },
+                        grant: { subject: { user_id: "{{ carolId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    dave_on_project_one:
+        desc: dave holds a nested READ grant on project one; it must survive the deletion of the parent task
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectOne }}" },
+                        grant: { subject: { user_id: "{{ daveId }}" }, level: ACCESS_LEVEL_READ, include_nested: true },
+                    }
+        test: current.res.status == 0
+
+    # -- Scenario: delete the parent ------------------------------------------------------------------------
+    lists_before:
+        desc: Control - bob sees both of his tasks
+        app:
+            taskboard.v1.TaskService/ListAccessibleTasks:
+                headers: { authorization: "{{ bob }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" } }
+        test: |
+            current.res.status == 0
+            && len(current.res.message.tasks) == 2
+            && all([childTask, grandchildTask], {# in map(current.res.message.tasks, {#.id})})
+    delete_parent:
+        desc: alice, who holds FULL as the admin, deletes the parent
+        app:
+            taskboard.v1.TaskService/DeleteTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ parentTask }}" } }
+        test: current.res.status == 0
+    child_not_listed:
+        desc: bob lists the accessible tasks - neither the child nor the grandchild is there
+        app:
+            taskboard.v1.TaskService/ListAccessibleTasks:
+                headers: { authorization: "{{ bob }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" } }
+        test: current.res.status == 0 && len(current.res.message.tasks) == 0
+    child_not_found:
+        desc: Reading the child answers NOT_FOUND
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ childTask }}" } }
+        test: current.res.status == 5
+    grandchild_not_found:
+        desc: Reading the grandchild answers NOT_FOUND
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ grandchildTask }}" } }
+        test: current.res.status == 5
+    admin_child_not_found:
+        desc: The admin cannot read the child either - the rows are gone, not only hidden
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ childTask }}" } }
+        test: current.res.status == 5
+    grants_gone:
+        desc: There is nothing left to list grants of
+        app:
+            taskboard.v1.AccessService/ListGrants:
+                headers: { authorization: "{{ alice }}" }
+                message: { object: { type: OBJECT_TYPE_TASK, id: "{{ grandchildTask }}" } }
+        test: current.res.status == 5
+    parent_children:
+        desc: The project one has no tasks left
+        app:
+            taskboard.v1.TaskService/ListChildren:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectOne }}" } }
+        test: current.res.status == 0 && len(current.res.message.tasks) == 0
+    delete_twice:
+        desc: Deleting the parent again answers NOT_FOUND
+        app:
+            taskboard.v1.TaskService/DeleteTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ parentTask }}" } }
+        test: current.res.status == 5
+
+    # -- Deleting a project removes the tasks under it ----------------------------------------------------------
+    lone_before:
+        desc: Control - carol reads the lone task
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ loneTask }}" } }
+        test: current.res.status == 0
+    delete_project:
+        desc: alice deletes project two
+        app:
+            taskboard.v1.ProjectService/DeleteProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectTwo }}" } }
+        test: current.res.status == 0
+    lone_not_listed:
+        desc: carol lists the accessible tasks and the lone task is gone
+        app:
+            taskboard.v1.TaskService/ListAccessibleTasks:
+                headers: { authorization: "{{ carol }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" } }
+        test: current.res.status == 0 && len(current.res.message.tasks) == 0
+    lone_not_found:
+        desc: Reading the lone task answers NOT_FOUND
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ loneTask }}" } }
+        test: current.res.status == 5
+    project_not_listed:
+        desc: The deleted project is not in the project list
+        app:
+            taskboard.v1.ProjectService/ListProjects:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" } }
+        test: |
+            current.res.status == 0
+            && len(current.res.message.projects) == 1
+            && current.res.message.projects[0].id == projectOne
+
+    # -- The rest of the tree is untouched -------------------------------------------------------------------------------
+    survivor_project:
+        desc: Project one survives for the holder of the nested grant
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ dave }}" }
+                message: { project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectOne }}" } }
+        test: current.res.status == 0
+
+    # -- Hand the ids to the relationship check ------------------------------------------------------------------------
+    remember_ids:
+        desc: Keep the ids for `scripts/subtree-relationships-check.sh`, which asks SpiceDB itself whether any relationship of a deleted object is left. Ids only, no tokens.
+        dump:
+            expr: '{"deleted": ["task:" + parentTask, "task:" + childTask, "task:" + grandchildTask, "task:" + loneTask, "project:" + projectTwo], "survivor": "project:" + projectOne}'
+            out: /state/subtree-delete.json

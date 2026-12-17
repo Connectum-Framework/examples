@@ -1,0 +1,134 @@
+desc: Discoverable deep grants - the list of accessible tasks includes a task whose parents the user cannot read
+# gRPC codes: OK 0, NOT_FOUND 5.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+
+    org:
+        desc: alice creates the organization
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Deep grants }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ bobId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    project:
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Roadmap }
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+    level1:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Level one }
+        bind:
+            level1: current.res.message.task.id
+        test: current.res.status == 0
+    level2:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ level1 }}" }, title: Level two }
+        bind:
+            level2: current.res.message.task.id
+        test: current.res.status == 0
+    level3:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ level2 }}" }, title: Level three }
+        bind:
+            level3: current.res.message.task.id
+        test: current.res.status == 0
+    invite:
+        desc: bob receives READ on the task three levels deep, and nothing on its parents
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ level3 }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+
+    # -- Scenario: invited to a deep task --------------------------------------------------------------
+    lists_deep_task:
+        desc: bob lists the accessible tasks; the list holds the deep task and nothing else
+        app:
+            taskboard.v1.TaskService/ListAccessibleTasks:
+                headers: { authorization: "{{ bob }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" } }
+        test: |
+            current.res.status == 0
+            && len(current.res.message.tasks) == 1
+            && current.res.message.tasks[0].id == level3
+            && current.res.message.tasks[0].parent_task_id == level2
+            && current.res.message.tasks[0].title == "Level three"
+    reads_deep_task:
+        desc: bob reads the deep task
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ level3 }}" } }
+        test: current.res.status == 0 && current.res.message.task.id == level3
+    reads_parent:
+        desc: bob reads the parent of that task and gets NOT_FOUND
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ level2 }}" } }
+        test: current.res.status == 5
+    reads_grandparent:
+        desc: And the task above it
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ level1 }}" } }
+        test: current.res.status == 5
+    reads_project:
+        desc: And the project
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ bob }}" }
+                message: { project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" } }
+        test: current.res.status == 5
+    lists_projects:
+        desc: The project list stays empty, the deep task is reached through the task list only
+        app:
+            taskboard.v1.ProjectService/ListProjects:
+                headers: { authorization: "{{ bob }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" } }
+        test: current.res.status == 0 && len(current.res.message.projects) == 0
+    lists_children_of_parent:
+        desc: Walking down from the parent is closed too
+        app:
+            taskboard.v1.TaskService/ListChildren:
+                headers: { authorization: "{{ bob }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ level2 }}" } }
+        test: current.res.status == 5

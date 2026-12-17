@@ -1,0 +1,37 @@
+desc: Access token of one demo user, fetched from Zitadel with the client credentials grant
+# Included, never run on its own: the runbook glob does not reach this directory.
+runners:
+    idp: ${ZITADEL_URL}
+vars:
+    # Name of the demo account in users.json.
+    user: alice
+    # false asks for a token without the project audience scope, so its `aud` does
+    # not name the audience the service accepts.
+    withProjectAudience: true
+steps:
+    account:
+        bind:
+            account: fromJSON(file(env.USERS_FILE))[vars.user]
+            projectId: fromJSON(file(env.PROJECT_FILE)).projectId
+    scope:
+        bind:
+            scope: 'vars.withProjectAudience ? "openid urn:zitadel:iam:org:project:id:" + projectId + ":aud" : "openid"'
+    token:
+        idp:
+            /oauth/v2/token:
+                post:
+                    body:
+                        application/x-www-form-urlencoded:
+                            grant_type: client_credentials
+                            client_id: "{{ account.clientId }}"
+                            client_secret: "{{ account.clientSecret }}"
+                            scope: "{{ scope }}"
+        test: current.res.status == 200 && current.res.body.token_type == "Bearer"
+    out:
+        bind:
+            bearer: '"Bearer " + steps.token.res.body.access_token'
+            raw: steps.token.res.body.access_token
+            # The ID token of the same response; only runbooks that show it is refused read it.
+            idToken: steps.token.res.body.id_token
+            sub: account.sub
+            projectId: projectId

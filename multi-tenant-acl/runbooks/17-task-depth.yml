@@ -1,0 +1,110 @@
+desc: Task depth limit - five levels of tasks under a project are allowed, a sixth is refused, and the access check still comes first
+# gRPC codes: OK 0, NOT_FOUND 5, FAILED_PRECONDITION 9.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+
+    org:
+        desc: alice creates the organization
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Depth limit }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_joins:
+        desc: bob is a member without any grant on the tree
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ bobId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    project:
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Deep tree }
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+    level1:
+        desc: level 1 is accepted
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Level one }
+        bind:
+            level1: current.res.message.task.id
+        test: current.res.status == 0
+    level2:
+        desc: level 2 is accepted
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ level1 }}" }, title: Level two }
+        bind:
+            level2: current.res.message.task.id
+        test: current.res.status == 0
+    level3:
+        desc: level 3 is accepted
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ level2 }}" }, title: Level three }
+        bind:
+            level3: current.res.message.task.id
+        test: current.res.status == 0
+    level4:
+        desc: level 4 is accepted
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ level3 }}" }, title: Level four }
+        bind:
+            level4: current.res.message.task.id
+        test: current.res.status == 0
+    level5:
+        desc: level 5 is accepted
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ level4 }}" }, title: Level five }
+        bind:
+            level5: current.res.message.task.id
+        test: current.res.status == 0
+    level6_refused:
+        desc: a sixth level is refused with FAILED_PRECONDITION
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ level5 }}" }, title: Level six }
+        test: current.res.status == 9
+    level6_not_stored:
+        desc: the refused task left no row behind - the level-5 task has no children
+        app:
+            taskboard.v1.TaskService/ListChildren:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ level5 }}" } }
+        test: current.res.status == 0 && len(current.res.message.tasks) == 0
+    access_check_first:
+        desc: bob has no grant, so he gets NOT_FOUND from the access check and never reaches the depth check
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ level5 }}" }, title: Level six }
+        test: current.res.status == 5

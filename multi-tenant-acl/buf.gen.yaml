@@ -1,0 +1,13 @@
+version: v2
+clean: true
+# No explicit `inputs`: the default is the workspace from buf.yaml, so the
+# imported auth options.proto is generated next to the example's protos.
+plugins:
+    - local: protoc-gen-es
+      out: gen
+      opt:
+          - target=ts
+          - import_extension=.ts
+          # Protobuf enums become `as const` objects instead of TypeScript `enum`, which
+          # native type stripping and `erasableSyntaxOnly` reject.
+          - erasable_syntax=true

@@ -1,0 +1,338 @@
+desc: Tenant isolation - nothing of one organization is reachable from another, grants and teams included
+# gRPC codes: OK 0, INVALID_ARGUMENT 3, NOT_FOUND 5, FAILED_PRECONDITION 9.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+            carol: steps.tokens.carol.bearer
+            carolId: steps.tokens.carol.sub
+            dave: steps.tokens.dave.bearer
+
+    # -- Organization A (alice) with a project and a task ------------------------------
+    org_a:
+        desc: alice creates organization A
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Isolation A }
+        bind:
+            orgA: current.res.message.organization.id
+        test: current.res.status == 0
+    project_a:
+        desc: alice creates a project of A
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgA }}" }
+                    name: Roadmap
+        bind:
+            projectA: current.res.message.project.id
+        test: current.res.status == 0
+    task_a:
+        desc: alice creates a task under the project
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+                    title: Draft the plan
+        bind:
+            taskA: current.res.message.task.id
+        test: current.res.status == 0
+
+    # -- Organization B (dave) with bob as its only organization ------------------------
+    org_b:
+        desc: dave creates organization B
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ dave }}" }
+                message: { name: Isolation B }
+        bind:
+            orgB: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_joins_b:
+        desc: dave adds bob to B; bob is a member of B only
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ dave }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgB }}" }
+                    user_id: "{{ bobId }}"
+                    role: ORGANIZATION_ROLE_MEMBER
+        test: current.res.status == 0
+
+    # -- Scenario: member of another organization --------------------------------------
+    stranger_get_project:
+        desc: bob reads a project of A
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+        test: current.res.status == 5
+    stranger_get_task:
+        desc: bob reads a task of A
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    task: { type: OBJECT_TYPE_TASK, id: "{{ taskA }}" }
+        test: current.res.status == 5
+    stranger_list_children:
+        desc: bob lists the children of a project of A
+        app:
+            taskboard.v1.TaskService/ListChildren:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+        test: current.res.status == 5
+    stranger_list_projects:
+        desc: bob lists the projects of A; the list does not contain the project
+        app:
+            taskboard.v1.ProjectService/ListProjects:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgA }}" }
+        test: current.res.status == 0 && len(current.res.message.projects) == 0
+    stranger_list_tasks:
+        desc: bob lists the accessible tasks of A; the list does not contain the task
+        app:
+            taskboard.v1.TaskService/ListAccessibleTasks:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgA }}" }
+        test: current.res.status == 0 && len(current.res.message.tasks) == 0
+    stranger_update_project:
+        desc: bob changes a project of A
+        app:
+            taskboard.v1.ProjectService/UpdateProject:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+                    name: Hijacked
+        test: current.res.status == 5
+    stranger_delete_project:
+        desc: bob deletes a project of A
+        app:
+            taskboard.v1.ProjectService/DeleteProject:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+        test: current.res.status == 5
+    stranger_create_task:
+        desc: bob creates a task under a project of A
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+                    title: Planted
+        test: current.res.status == 5
+    stranger_set_status:
+        desc: bob changes the status of a task of A
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    task: { type: OBJECT_TYPE_TASK, id: "{{ taskA }}" }
+                    status: TASK_STATUS_DONE
+        test: current.res.status == 5
+    stranger_update_task:
+        desc: bob edits a task of A
+        app:
+            taskboard.v1.TaskService/UpdateTask:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    task: { type: OBJECT_TYPE_TASK, id: "{{ taskA }}" }
+                    title: Hijacked
+        test: current.res.status == 5
+    stranger_delete_task:
+        desc: bob deletes a task of A
+        app:
+            taskboard.v1.TaskService/DeleteTask:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    task: { type: OBJECT_TYPE_TASK, id: "{{ taskA }}" }
+        test: current.res.status == 5
+    stranger_grant_access:
+        desc: bob grants access on a task of A
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    object: { type: OBJECT_TYPE_TASK, id: "{{ taskA }}" }
+                    grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_FULL }
+        test: current.res.status == 5
+    stranger_reads_members:
+        desc: bob lists the members of A
+        app:
+            taskboard.v1.OrganizationService/ListMembers:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgA }}" }
+        test: current.res.status == 5
+    nothing_changed:
+        desc: Control - A is untouched by all those attempts
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+        test: current.res.status == 0 && current.res.message.project.name == "Roadmap"
+
+    # -- Grants and teams do not override the tenant boundary -----------------------------
+    grant_to_stranger:
+        desc: A grant to a user who is not a member of A is refused and stores nothing
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+                    grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_READ, include_nested: true }
+        test: current.res.status == 3
+    team_a:
+        desc: alice creates a team of A
+        app:
+            taskboard.v1.TeamService/CreateTeam:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgA }}" }
+                    name: Crew
+        bind:
+            teamA: current.res.message.team.id
+        test: current.res.status == 0
+    stranger_in_team:
+        desc: A user who is not a member of A cannot join a team of A
+        app:
+            taskboard.v1.TeamService/AddTeamMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgA }}" }
+                    team_id: "{{ teamA }}"
+                    user_id: "{{ bobId }}"
+        test: current.res.status == 9
+    still_hidden:
+        desc: bob still sees nothing of A
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+        test: current.res.status == 5
+
+    # -- Scenario: removed member keeps stale grants ------------------------------------
+    carol_joins_a:
+        desc: alice adds carol to A
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgA }}" }
+                    user_id: "{{ carolId }}"
+                    role: ORGANIZATION_ROLE_MEMBER
+        test: current.res.status == 0
+    carol_joins_team:
+        desc: carol joins the team of A
+        app:
+            taskboard.v1.TeamService/AddTeamMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgA }}" }
+                    team_id: "{{ teamA }}"
+                    user_id: "{{ carolId }}"
+        test: current.res.status == 0
+    carol_grant:
+        desc: carol receives a FULL grant on the project, nested
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+                    grant: { subject: { user_id: "{{ carolId }}" }, level: ACCESS_LEVEL_FULL, include_nested: true }
+        test: current.res.status == 0
+    team_grant:
+        desc: The team receives a FULL grant on the project too, nested
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+                    grant: { subject: { team_id: "{{ teamA }}" }, level: ACCESS_LEVEL_FULL, include_nested: true }
+        test: current.res.status == 0
+    carol_reads_before:
+        desc: Control - while she is a member, carol reads the project and the task below it
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ carol }}" }
+                message:
+                    task: { type: OBJECT_TYPE_TASK, id: "{{ taskA }}" }
+        test: current.res.status == 0 && current.res.message.task.id == taskA
+    remove_carol:
+        desc: The organization admin removes carol from A
+        app:
+            taskboard.v1.OrganizationService/RemoveMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgA }}" }
+                    user_id: "{{ carolId }}"
+        test: current.res.status == 0
+    carol_reads_project_after:
+        desc: carol reads the project she held FULL on
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ carol }}" }
+                message:
+                    project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+        test: current.res.status == 5
+    carol_reads_task_after:
+        desc: carol reads the task below it
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ carol }}" }
+                message:
+                    task: { type: OBJECT_TYPE_TASK, id: "{{ taskA }}" }
+        test: current.res.status == 5
+    carol_writes_after:
+        desc: carol changes the project
+        app:
+            taskboard.v1.ProjectService/UpdateProject:
+                headers: { authorization: "{{ carol }}" }
+                message:
+                    project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+                    name: Still mine
+        test: current.res.status == 5
+    carol_lists_after:
+        desc: carol lists the projects of A
+        app:
+            taskboard.v1.ProjectService/ListProjects:
+                headers: { authorization: "{{ carol }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgA }}" }
+        test: current.res.status == 0 && len(current.res.message.projects) == 0
+    grants_are_stale:
+        desc: The grant is still stored, so the refusal comes from the tenant boundary and not from a missing grant
+        app:
+            taskboard.v1.AccessService/ListGrants:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectA }}" }
+        test: |
+            current.res.status == 0
+            && any(current.res.message.grants, {#.subject.user_id == carolId})
+    carol_not_listed:
+        desc: carol is gone from the member list
+        app:
+            taskboard.v1.OrganizationService/ListMembers:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgA }}" }
+        test: current.res.status == 0 && !any(current.res.message.members, {#.user_id == carolId})

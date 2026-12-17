@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package acl.v1;
+
+import "google/protobuf/descriptor.proto";
+
+// MethodAcl declares, next to the RPC it guards, what access the RPC needs.
+//
+// A server-side interceptor reads this option and decides before the handler
+// runs. A method carrying no MethodAcl (and not marked public through
+// connectum.auth.v1.method_auth) is a defect: the server refuses to start.
+message MethodAcl {
+  // Check asks the authorization backend whether the caller holds `permission`
+  // on one object named by the request.
+  message Check {
+    // Permission name from the access schema, for example "view" or "full".
+    // It must exist on the object type the request names.
+    string permission = 1;
+
+    // Name of the top-level request field that holds a taskboard.v1.ObjectRef.
+    // Only a direct field of the request message is supported, not a path.
+    string ref_field = 2;
+
+    // Object types the referenced object may have, named as in the access
+    // schema ("organization", "project", "task"). The permission is checked on
+    // whatever type the caller wrote into the ObjectRef, so without this list a
+    // caller who may `view` task t1 could send GetProject{ref: {TASK, t1}}: the
+    // check would pass on the task and the project handler would then act on a
+    // task id. The interceptor rejects a type outside this list before it asks
+    // the backend anything. An empty list is refused at startup.
+    repeated string object_types = 3;
+  }
+
+  oneof rule {
+    // The caller needs `permission` on the referenced object.
+    Check check = 1;
+
+    // The RPC needs a valid identity and nothing more. The handler itself
+    // narrows its result to what the caller may see (lists, creation of a new
+    // root object). Only `true` declares the rule; `false` is the same as no
+    // rule and is rejected at startup.
+    bool authenticated_only = 2;
+  }
+}
+
+extend google.protobuf.MethodOptions {
+  // Extension numbers 50000-99999 are reserved by descriptor.proto for use
+  // inside one organisation; this one is not registered globally. 71830 keeps
+  // clear of Connectum's own options (50100-50102) and of the round numbers
+  // 50000 and 60000 that other in-house options tend to pick first.
+  MethodAcl method_acl = 71830;
+}
