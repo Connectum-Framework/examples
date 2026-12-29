@@ -7,10 +7,10 @@
  * tests pin what the handler does with the count (accept, refuse, write nothing). That the SQL
  * counts the right chain is shown by runbook `17-task-depth` against real Postgres.
  *
- * The locks: CreateTask locks its parent for key share before the insert; DeleteTask locks the
+ * The locks: CreateTask locks the project before the parent task; DeleteTask locks the
  * whole subtree for update in one statement and deletes it in the next. A fake database cannot
  * prove a Postgres lock, only that the handler asks for it in that order. That the locks conflict
- * and serialize the two handlers is shown on live Postgres by `runs/subtree-delete-lock-2026-12-09c.log`.
+ * and serialize the handlers is shown on live Postgres by `tests/integration/taskLocks.test.ts`.
  *
  * @module tests/unit/taskService
  */
@@ -99,7 +99,12 @@ describe("TaskService.createTask depth limit and parent lock", () => {
     it("accepts level 5: the parent is a level-4 task, four tasks in its chain", async () => {
         const { create, writes } = clientFor(MAX_TASK_DEPTH - 1);
         await create({ type: ObjectType.TASK, id: PARENT });
-        assert.deepEqual(writes, ["lock task for key share", "insert task", "spicedb write 2"]);
+        assert.deepEqual(writes, [
+            "lock project for key share",
+            "lock task for key share",
+            "insert task",
+            "spicedb write 2",
+        ]);
     });
 
     it("refuses level 6 with FAILED_PRECONDITION naming the limit, and writes nothing", async () => {

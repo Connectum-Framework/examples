@@ -118,6 +118,10 @@ function app(interceptor: Interceptor, failWith?: ConnectError) {
                 },
             });
             service(OrganizationService, {
+                createOrganization() {
+                    reached.calls.push("createOrganization");
+                    return {};
+                },
                 addMember() {
                     reached.calls.push("addMember");
                     return {};
@@ -367,6 +371,18 @@ describe("createAclInterceptor", () => {
                 assert.deepEqual(reached.calls, []);
             });
         }
+
+        it("rejects an unusable subject before an authenticated_only write reaches the handler or SpiceDB", async () => {
+            const { spicedb, checks } = fakeSpiceDb(() => "yes");
+            const { organizations, reached } = app(createAclInterceptor({ spicedb, services: BUSINESS_SERVICES }));
+            const createOrganization = () => organizations.createOrganization({ name: "Team" });
+            const stranger = createMockAuthContext({ subject: "invalid@example.org" });
+            assert.equal(await codeOf(withAuthContext(stranger, createOrganization)), Code.Unauthenticated);
+            assert.deepEqual(reached.calls, []);
+            await as(createOrganization);
+            assert.deepEqual(reached.calls, ["createOrganization"]);
+            assert.deepEqual(checks, []);
+        });
 
         it("lets an authenticated_only method through without any SpiceDB call", async () => {
             const { spicedb, checks } = fakeSpiceDb(() => "no");

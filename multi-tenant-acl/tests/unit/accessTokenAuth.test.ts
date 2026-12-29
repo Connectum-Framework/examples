@@ -76,6 +76,15 @@ describe("verifyAccessToken", () => {
         assert.equal(auth.claims.jti, "V2_1-at_1");
     });
 
+    it("keeps project role claims as metadata without turning them into object permissions", async () => {
+        const key = `urn:zitadel:iam:org:project:${PROJECT_ID}:roles`;
+        for (const claim of [{ editor: { "123": "tenant.example" } }, {}, null, "admin", [1]]) {
+            const auth = await verifyAccessToken(await sign({ ...accessTokenClaims(), [key]: claim }), options);
+            assert.deepEqual(auth.claims[key], claim);
+            assert.deepEqual(auth.roles, []);
+        }
+    });
+
     it("refuses a token shaped like a ZITADEL ID token, though key, issuer and audience are right", async () => {
         const err = await refusal(await sign(idTokenClaims()));
         assert.equal(err.code, Code.Unauthenticated);
@@ -115,6 +124,7 @@ describe("verifyAccessToken", () => {
         const { sub: _sub, ...withoutSub } = accessTokenClaims();
         assert.equal((await refusal(await sign(withoutSub))).code, Code.Unauthenticated);
         assert.equal((await refusal(await sign({ ...accessTokenClaims(), sub: "" }))).code, Code.Unauthenticated);
+        assert.equal((await refusal(await sign({ ...accessTokenClaims(), sub: 7 }))).code, Code.Unauthenticated);
     });
 
     it("tells the caller nothing about the reason: every refusal has the same text", async () => {

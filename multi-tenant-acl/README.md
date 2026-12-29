@@ -243,8 +243,9 @@ transaction. The order is chosen so that a failure leaves nothing that grants ac
 
 **Create** (organization, project, task):
 
-1. insert the row in a database transaction (`CreateTask` first locks its parent row
-   `FOR KEY SHARE`, see below);
+1. insert the row in a database transaction. Before inserting, `CreateTask` locks the
+   project and then, for a nested task, the parent task `FOR KEY SHARE`. Taking these
+   locks in the same order as `DeleteProject` prevents a deadlock;
 2. `WriteRelationships` with `TOUCH` (the `organization` and `parent` links, and `owner`
    for a new organization);
 3. commit.
@@ -340,6 +341,14 @@ surviving project as a control:
 
 ```bash
 scripts/subtree-relationships-check.sh
+```
+
+With the demo stack running, test concurrent creation, deletion, rollback and rejection
+of invalid identities against Postgres and SpiceDB. The tests use fresh organization
+IDs and mount only the test files:
+
+```bash
+docker compose run --rm --no-deps -T -v "$PWD/tests:/app/tests:ro" app node --test tests/integration/*.test.ts
 ```
 
 Run the outage scenario. It stops and starts SpiceDB, which a runn container cannot do,

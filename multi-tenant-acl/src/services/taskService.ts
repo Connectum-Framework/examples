@@ -136,23 +136,26 @@ export function createTaskService(deps: TaskServiceDeps): ServiceDefinition {
             // that fails after the write leaves links to an id with no row, which grant nothing
             // readable.
             const row = await db.transaction(async (tx) => {
-                // The shared row lock on the parent comes before the insert on purpose. It conflicts
-                // with the FOR UPDATE lock DeleteTask holds on every row of the subtree it deletes
-                // (row-lock conflict table, https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS),
-                // so a create either commits before that delete reads its subtree or waits here and
-                // finds the parent gone. The insert's foreign-key check takes the same lock, but only
-                // when the row is written; taking it here makes the order explicit and answers
-                // NOT_FOUND instead of a raw foreign-key error.
-                const locked =
-                    parent.type === SchemaType.project
-                        ? await tx
-                              .select({ id: projects.id })
-                              .from(projects)
-                              .where(eq(projects.id, parent.id))
-                              .for("key share")
-                        : await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, parent.id)).for("key share");
-                if (locked.length === 0) {
-                    throw new ConnectError(`${parent.type} not found`, Code.NotFound);
+                // Match DeleteProject's lock order. Waiting for the project's foreign-key
+                // check at insert time could deadlock while we hold the parent task lock.
+                const project = await tx
+                    .select({ id: projects.id })
+                    .from(projects)
+                    .where(eq(projects.id, place.projectId))
+                    .for("key share");
+                if (project.length === 0) {
+                    throw new ConnectError("project not found", Code.NotFound);
+                }
+                if (parent.type === SchemaType.task) {
+                    // DeleteTask locks this row FOR UPDATE before taking its deletion snapshot.
+                    const task = await tx
+                        .select({ id: tasks.id })
+                        .from(tasks)
+                        .where(eq(tasks.id, parent.id))
+                        .for("key share");
+                    if (task.length === 0) {
+                        throw new ConnectError("task not found", Code.NotFound);
+                    }
                 }
                 const [inserted] = await tx
                     .insert(tasks)
