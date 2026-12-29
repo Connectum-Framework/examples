@@ -117,7 +117,13 @@ export interface ReactorWiring {
  *   defaults to a NATS adapter per bus from `NATS_URL`.
  */
 export function buildReactorBuses(options: { readonly reactors: readonly ReactorWiring[]; readonly adapter?: EventAdapter }): ManagedBus[] {
+    const raw = process.env.EVENT_DRAIN_ABORT_GRACE_MS;
+    const grace = raw === undefined ? undefined : Number(raw);
+    if (raw !== undefined && (!/^[0-9]+$/.test(raw) || Number(raw) > 2_147_483_647)) {
+        throw new RangeError("EVENT_DRAIN_ABORT_GRACE_MS must be an integer from 0 to 2147483647 milliseconds");
+    }
     return createBroadcastSubscribers({
+        ...(grace === undefined ? {} : { drainAbortGrace: grace }),
         adapter: options.adapter ?? natsAdapter,
         reactors: options.reactors.map(({ key, route }) => ({ group: REACTOR_GROUP[key], routes: [route] })),
     });

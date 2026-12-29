@@ -47,7 +47,7 @@ import { BillingService } from "#gen/billing/v1/billing_pb.ts";
 import { FleetService } from "#gen/fleet/v1/fleet_pb.ts";
 import { TripService } from "#gen/trips/v1/trips_pb.ts";
 import type { InternalIssuers } from "#internalAuth.ts";
-import { issuerBoundTrust } from "#internalAuth.ts";
+import { INTERNAL_TOKEN_HEADER, issuerBoundTrust } from "#internalAuth.ts";
 
 /**
  * JWT issuer this deployment trusts — the SINGLE SOURCE OF TRUTH for the `iss`
@@ -112,6 +112,7 @@ export function buildAuthInterceptors(options: BuildAuthOptions): Interceptor[] 
     // a service token, which the next interceptor checks.
     const jwtAuth = createJwtAuthInterceptor({
         jwksUri: options.jwksUri,
+        requireIssuerAndAudience: true,
         issuer,
         audience,
         algorithms: ["RS256"],
@@ -125,10 +126,11 @@ export function buildAuthInterceptors(options: BuildAuthOptions): Interceptor[] 
     // Per-service signed tokens: the keyset is chosen by the token's claimed
     // issuer and verification is pinned to that issuer, and the caller's role is
     // that verified issuer, so one service's key can never vouch for another
-    // service. Non-internal methods pass through.
+    // service. The wrapper returns a new function, so declare its dedicated header here.
     const internalAuth = createInternalAuthInterceptor({
         internalMethods,
         trustSource: issuerBoundTrust(options.internalIssuers),
+        trustHeaders: [INTERNAL_TOKEN_HEADER],
     });
 
     const authz = createProtoAuthzInterceptor({ defaultPolicy: "deny" });

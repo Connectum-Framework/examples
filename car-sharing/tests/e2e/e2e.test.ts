@@ -56,11 +56,15 @@ import { createGrpcTransport } from "@connectrpc/connect-node";
 import type { TestJwksServer } from "@connectum/auth/testing";
 import { createTestJwtRS256, generateRsaTestKeypair, startTestJwksServer } from "@connectum/auth/testing";
 import type { Server } from "@connectum/core";
+import { createServer } from "@connectum/core";
 import { QueryNotRegisteredError, QueryRejectedError, WorkflowNotFoundError } from "@temporalio/client";
 import { generateKeyPair, SignJWT } from "jose";
-import { JWT_AUDIENCE, JWT_ISSUER } from "#auth.ts";
+import { buildAuthInterceptors, JWT_AUDIENCE, JWT_ISSUER } from "#auth.ts";
 import { BillingService, OpenTabRequestSchema, SettleRequestSchema } from "#gen/billing/v1/billing_pb.ts";
 import { FleetService } from "#gen/fleet/v1/fleet_pb.ts";
+import { serviceCatalog } from "#gen/catalog.gen.ts";
+import { createFleetService } from "#services/fleetService.ts";
+import { createTripService } from "#services/tripService.ts";
 import { GetTripRequestSchema, RecordTripRequestSchema, StartTripRequestSchema, TripService } from "#gen/trips/v1/trips_pb.ts";
 import { INTERNAL_AUDIENCE, INTERNAL_TOKEN_HEADER, InternalIdentity, internalIssuer } from "#internalAuth.ts";
 import { buildServer } from "#server.ts";
@@ -248,6 +252,43 @@ describe("E2E: car-sharing monolith (in-process gateway, no cluster, stub Tempor
         await jwks.close();
         await internalAuth.close();
         await claimsJwks.close();
+    });
+
+    it("removes service credentials before JWT and internal handlers over local and gRPC transports", async () => {
+        const seen: string[] = [];
+        const probe = createServer({
+            port: 0,
+            allowHTTP1: false,
+            catalog: serviceCatalog,
+            services: [createFleetService(db), createTripService({ workflowClient: makeStubWorkflowClient([], () => handleBehaviour, observed), taskQueue: TEMPORAL_TASK_QUEUE })],
+            outgoingInterceptors: [internalAuth.trips.interceptor],
+            interceptors: [
+                ...buildAuthInterceptors({ jwksUri: jwks.url, internalIssuers: internalAuth.issuers }),
+                (next) => async (req) => {
+                    assert.equal(req.header.has(INTERNAL_TOKEN_HEADER), false);
+                    seen.push(req.method.name);
+                    return next(req);
+                },
+            ],
+        });
+        await probe.start();
+        try {
+            const grpc = createGrpcTransport({ baseUrl: `http://localhost:${probe.address?.port}` });
+            for (const [trip, fleet] of [
+                [probe.localClient(TripService), probe.localClient(FleetService)],
+                [createClient(TripService, grpc), createClient(FleetService, grpc)],
+            ] as const) {
+                const start = await trip.startTrip({ vehicleId: "v-001" }, { headers: { authorization: `Bearer ${userToken}`, [INTERNAL_TOKEN_HEADER]: "untrusted" } });
+                assert.equal(start.trip?.status, "STARTED");
+                assert.equal(start.workflowId, start.trip?.id);
+                const result = await fleet.getVehicle({ id: "v-002" }, { headers: { [INTERNAL_TOKEN_HEADER]: await internalAuth.trips.sign() } });
+                assert.equal(result.vehicle?.id, "v-002");
+                await assert.rejects(fleet.getVehicle({ id: "v-003" }, { headers: { [INTERNAL_TOKEN_HEADER]: "untrusted" } }), { code: Code.Unauthenticated });
+            }
+            assert.deepEqual(seen, ["StartTrip", "GetVehicle", "GetVehicle", "StartTrip", "GetVehicle", "GetVehicle"]);
+        } finally {
+            await probe.stop();
+        }
     });
 
     it("mounts all three services from the generated catalog (monolith)", () => {

@@ -41,10 +41,69 @@ import { MockActivityEnvironment } from "@temporalio/testing";
 import { TripCompletedSchema, TripEventHandlers } from "#gen/trips/v1/trip_events_pb.ts";
 import { buildPublisherBus, buildReactorBuses, REACTOR_GROUP } from "#events/eventBus.ts";
 import type { ManagedBus, ReactorWiring } from "#events/eventBus.ts";
-import { auditRecords, notifyReactorRoutes, auditReactorRoutes, pricingReactorRoutes, pricingRevenueCentsValue, pricingTripCountValue, resetAllReactors, sentReceipts } from "#events/reactors.ts";
+import {
+    auditRecords,
+    notifyReactorRoutes,
+    auditReactorRoutes,
+    pricingReactorRoutes,
+    pricingRevenueCentsValue,
+    pricingTripCountValue,
+    resetAllReactors,
+    sentReceipts,
+} from "#events/reactors.ts";
 import * as activities from "#temporal/activities.ts";
 
 const env = new MockActivityEnvironment();
+
+describe("reactor shutdown", () => {
+    const saved = process.env.EVENT_DRAIN_ABORT_GRACE_MS;
+    afterEach(() => {
+        if (saved === undefined) delete process.env.EVENT_DRAIN_ABORT_GRACE_MS;
+        else process.env.EVENT_DRAIN_ABORT_GRACE_MS = saved;
+    });
+
+    it("validates the reactor timer before connecting and leaves the publisher independent", () => {
+        for (const raw of ["", " ", "-1", "1.5", "1e2", "Infinity", "2147483648"]) {
+            process.env.EVENT_DRAIN_ABORT_GRACE_MS = raw;
+            assert.throws(() => buildReactorBuses({ reactors: ALL_REACTORS, adapter: MemoryAdapter() }), /EVENT_DRAIN_ABORT_GRACE_MS/);
+            assert.doesNotThrow(() => buildPublisherBus({ adapter: MemoryAdapter() }));
+        }
+        process.env.EVENT_DRAIN_ABORT_GRACE_MS = "2147483647";
+        assert.equal(buildReactorBuses({ reactors: ALL_REACTORS, adapter: MemoryAdapter() }).length, ALL_REACTORS.length);
+    });
+
+    it("stops waiting for an unresponsive reactor at zero grace", { timeout: 5000 }, async (t) => {
+        process.env.EVENT_DRAIN_ABORT_GRACE_MS = "0";
+        const adapter = MemoryAdapter();
+        const entered = Promise.withResolvers<AbortSignal>();
+        const release = Promise.withResolvers<void>();
+        const route: ReactorWiring["route"] = (events) => {
+            events.service(TripEventHandlers, {
+                async onTripCompleted(_event, ctx) {
+                    entered.resolve(ctx.signal);
+                    await release.promise;
+                },
+            });
+        };
+        const [bus] = buildReactorBuses({ reactors: [{ key: "audit", route }], adapter });
+        assert.ok(bus);
+        await bus.start();
+        const sending = adapter.publish("trips.completed", toBinary(TripCompletedSchema, create(TripCompletedSchema, { tripId: "pending" })));
+        try {
+            const signal = await entered.promise;
+            t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+            const stopping = bus.stop();
+            assert.equal(signal.aborted, false);
+            t.mock.timers.tick(30_000);
+            await stopping;
+            assert.equal(signal.reason, "Drain timeout exceeded");
+        } finally {
+            release.resolve();
+            await sending;
+            await bus.stop();
+        }
+    });
+});
 
 /** All three reactors, wired exactly as the three reactor processes wire themselves. */
 const ALL_REACTORS: readonly ReactorWiring[] = [
@@ -155,7 +214,7 @@ describe("Broadcast: one TripCompleted fans out to three independent reactors (d
         assert.ok(hour > minute);
     });
 
-    it("TOPIC: the event method resolves to exactly \"trips.completed\" from the proto option (no typeName fallback, no raw {topic})", () => {
+    it('TOPIC: the event method resolves to exactly "trips.completed" from the proto option (no typeName fallback, no raw {topic})', () => {
         const topic = resolveTopicName(TripEventHandlers.method.onTripCompleted);
         assert.equal(topic, "trips.completed");
         // Guard the fallback explicitly: the typeName is NOT the topic.
