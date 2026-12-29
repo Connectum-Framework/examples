@@ -282,19 +282,20 @@ export function createTaskService(deps: TaskServiceDeps): ServiceDefinition {
 
         async deleteTask(req) {
             const id = refId(req.task, SchemaType.task, "task");
-            // Two statements in one transaction. The first locks every row of the subtree with
-            // FOR UPDATE, waiting for any CreateTask that already holds the key-share lock its
-            // foreign-key check takes on a parent row. The DELETE is a second statement, so its
-            // snapshot is taken after that wait: a child committed meanwhile is in the subtree and
-            // in RETURNING. Without the lock such a child is removed only by the foreign-key
-            // cascade, its id never reaches the list of relationships to clean, and a retry cannot
-            // find it. The lock covers the whole subtree, not just its root: a create under a
-            // deeper node takes its key-share lock on that node, not on the root
-            // (https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS).
             const removed = await db.transaction(async (tx) => {
-                await tx.execute(
-                    sql`${subtreeCte(id)} SELECT id FROM ${tasks} WHERE id IN (SELECT id FROM subtree) FOR UPDATE`,
-                );
+                // A child committed while FOR UPDATE waits is invisible to that statement.
+                // It can itself become a parent before DELETE, leaving a cascaded grandchild
+                // outside RETURNING. Revisit the subtree with fresh READ COMMITTED snapshots.
+                // Locked rows cannot disappear or change parents, so an unchanged count means
+                // every potential parent was already locked before this snapshot.
+                let count = 0;
+                while (true) {
+                    const locked = await tx.execute(
+                        sql`${subtreeCte(id)} SELECT id FROM ${tasks} WHERE id IN (SELECT id FROM subtree) FOR UPDATE`,
+                    );
+                    if (locked.length === count) break;
+                    count = locked.length;
+                }
                 return tx.execute<{ id: string }>(
                     sql`${subtreeCte(id)} DELETE FROM ${tasks} WHERE id IN (SELECT id FROM subtree) RETURNING id`,
                 );

@@ -255,8 +255,11 @@ relationship to an id with no row remains. It grants nothing readable.
 
 **Delete** (a task with its subtree, a project with its tasks):
 
-1. lock every row of the task subtree (`FOR UPDATE`), then delete the rows in one
-   transaction and commit;
+1. For a task, lock its subtree with `FOR UPDATE`. Repeat the query at Postgres's
+   default `READ COMMITTED` isolation until the row count stops growing. Each pass
+   sees children committed while the previous pass waited. Other branches remain
+   available. For a whole project, lock the project row instead. Delete the rows
+   in the same transaction and commit;
 2. `DeleteRelationships` for each deleted id; it is idempotent.
 
 The lock makes a concurrent `CreateTask` wait, so a child is either in the subtree the delete

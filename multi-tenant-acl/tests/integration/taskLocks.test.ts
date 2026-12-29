@@ -136,7 +136,7 @@ it("a failed project deletion rolls back before the waiting child is created", a
     await db.delete(organizations).where(eq(organizations.id, organization.id));
 });
 
-it("subtree deletion waits for a new descendant and cleans its relationships", async (t) => {
+it("subtree deletion cleans two successive inserts while a sibling can still be created", async (t) => {
     const { root, parent, organization } = await fixture();
     const { task: branch } = await taskClient.createTask({ parent, title: "Branch" });
     assert.ok(branch);
@@ -145,12 +145,53 @@ it("subtree deletion waits for a new descendant and cleans its relationships", a
         db.transaction = transaction;
     });
     const removed = Promise.withResolvers<Awaited<ReturnType<typeof taskClient.deleteTask>>>();
+    const second = Promise.withResolvers<Awaited<ReturnType<typeof taskClient.createTask>>>();
+    const inserted = Promise.withResolvers<void>();
+    let siblingId: string | undefined;
+    // Hold the second commit until the next lock pass (or a premature
+    // DELETE) has taken its snapshot and is waiting for the leaf.
+    const insertBelowLeaf: typeof db.transaction = (work) =>
+        transaction(async (tx) => {
+            const result = await work(tx);
+            inserted.resolve();
+            await waitForWaiter(tx);
+            return result;
+        });
+    const deleteSubtree: typeof db.transaction = (work) =>
+        transaction(async (tx) => {
+            // Pause after the first locking statement. The first insert
+            // has committed by now, so a client can discover the new leaf.
+            const execute = tx.execute.bind(tx);
+            tx.execute = new Proxy(execute, {
+                async apply(_target, _receiver, [query]) {
+                    tx.execute = execute;
+                    const locked = await execute(query);
+                    const [leaf] = await db.select().from(tasks).where(eq(tasks.parentTaskId, branch.id));
+                    assert.ok(leaf);
+                    db.transaction = (work) =>
+                        transaction(async (other) => {
+                            await other.execute(sql`SET LOCAL lock_timeout = '5s'`);
+                            return work(other);
+                        });
+                    const { task: sibling } = await taskClient.createTask({ parent: root, title: "Sibling" });
+                    assert.ok(sibling);
+                    siblingId = sibling.id;
+                    db.transaction = insertBelowLeaf;
+                    second.resolve(
+                        taskClient.createTask({ parent: { type: ObjectType.TASK, id: leaf.id }, title: "Late child" }),
+                    );
+                    await Promise.race([inserted.promise, second.promise]);
+                    return locked;
+                },
+            });
+            return work(tx);
+        });
     // Let the real insert and SpiceDB write finish, but hold the commit until
-    // DeleteTask takes its first snapshot and waits for the branch lock.
+    // DeleteTask takes its first snapshot and waits for a lock.
     db.transaction = (work) =>
         transaction(async (tx) => {
             const result = await work(tx);
-            db.transaction = transaction;
+            db.transaction = deleteSubtree;
             removed.resolve(taskClient.deleteTask({ task: parent }));
             await waitForWaiter(tx);
             return result;
@@ -158,7 +199,29 @@ it("subtree deletion waits for a new descendant and cleans its relationships", a
     const { task } = await taskClient.createTask({ parent: { type: ObjectType.TASK, id: branch.id }, title: "Leaf" });
     assert.ok(task);
     await removed.promise;
-    assert.deepEqual(await db.select().from(tasks).where(eq(tasks.projectId, root.id)), []);
+    db.transaction = transaction;
+    const { task: child } = await second.promise;
+    assert.ok(child);
+    assert.ok(siblingId);
+    const survivors = await db.select({ id: tasks.id }).from(tasks).where(eq(tasks.projectId, root.id));
+    assert.deepEqual(survivors, [{ id: siblingId }]);
+    assert.equal((await links(siblingId)).length, 2);
+    const leftovers = await spicedb.readRelationships({
+        resourceType: "task",
+        subjectType: "task",
+        subjectId: task.id,
+    });
+    const childLinks = await links(child.id);
+    t.diagnostic(
+        JSON.stringify({
+            survivors,
+            child: child.id,
+            childLinks: childLinks.length,
+            referencesToLeaf: leftovers.length,
+        }),
+    );
+    assert.deepEqual(childLinks, []);
+    assert.deepEqual(leftovers, []);
     for (const id of [parent.id, branch.id, task.id]) {
         assert.deepEqual(await links(id), []);
         assert.deepEqual(

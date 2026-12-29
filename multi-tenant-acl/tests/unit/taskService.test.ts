@@ -8,7 +8,7 @@
  * counts the right chain is shown by runbook `17-task-depth` against real Postgres.
  *
  * The locks: CreateTask locks the project before the parent task; DeleteTask locks the
- * whole subtree for update in one statement and deletes it in the next. A fake database cannot
+ * whole subtree for update until its size stabilizes before deleting it. A fake database cannot
  * prove a Postgres lock, only that the handler asks for it in that order. That the locks conflict
  * and serialize the handlers is shown on live Postgres by `tests/integration/taskLocks.test.ts`.
  *
@@ -155,13 +155,14 @@ function statementText(query: unknown): string {
     return text.join(" ");
 }
 
-/** A Db whose transaction records the text of both statements and answers the DELETE with one id. */
+/** A new descendant appears during the first lock pass. */
 function deleteDb(statements: string[]): Db {
     const tx = {
         execute: async (query: unknown) => {
             const text = statementText(query);
             statements.push(text);
-            return text.includes("FOR UPDATE") ? [] : [{ id: PARENT }];
+            if (text.includes("FOR UPDATE") && statements.length === 1) return [{ id: PARENT }];
+            return [{ id: PARENT }, { id: "child" }];
         },
     };
     return { transaction: async (work: (tx: unknown) => Promise<unknown>) => work(tx) } as unknown as Db;
@@ -194,14 +195,19 @@ describe("TaskService.deleteTask", () => {
             client.deleteTask({ task: { type: ObjectType.TASK, id: PARENT } }),
         );
 
-        assert.equal(statements.length, 2);
-        assert.match(statements[0], /FOR UPDATE/);
-        assert.doesNotMatch(statements[0], /DELETE/);
-        assert.match(statements[1], /DELETE FROM/);
-        assert.match(statements[1], /RETURNING id/);
+        assert.equal(statements.length, 4);
+        for (const statement of statements.slice(0, 3)) {
+            assert.match(statement, /FOR UPDATE/);
+            assert.doesNotMatch(statement, /DELETE/);
+        }
+        assert.match(statements[3], /DELETE FROM/);
+        assert.match(statements[3], /RETURNING id/);
         assert.deepEqual(
             removed.map((query) => [query.resourceType, query.resourceId]),
-            [["task", PARENT]],
+            [
+                ["task", PARENT],
+                ["task", "child"],
+            ],
         );
     });
 });
