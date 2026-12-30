@@ -125,6 +125,8 @@ services:
             SPICEDB_DATASTORE_ENGINE: postgres
             SPICEDB_DATASTORE_CONN_URI: postgres://spicedb:${SPICEDB_DB_PASSWORD:-demo-spicedb-db-password}@spicedb-db:5432/spicedb?sslmode=disable
             SPICEDB_GRPC_PRESHARED_KEY: ${SPICEDB_PRESHARED_KEY:-demo-spicedb-preshared-key}
+            # Keep routine demo scenarios away from the default 30s rotation boundary.
+            SPICEDB_GRPC_MAX_CONN_AGE: 10m
         # The image has no shell; it ships grpc_health_probe for exactly this.
         healthcheck:
             test: ["CMD", "grpc_health_probe", "-addr=localhost:50051"]
@@ -209,6 +211,36 @@ services:
                 condition: service_completed_successfully
 
     # -- End-to-end scenarios (not started by `up`) ---------------------------------
+    # A separate, disposable datastore for the connection rotation test.
+    spicedb-rotation:
+        image: authzed/spicedb:v1.57.1
+        profiles: ["test"]
+        command: ["serve"]
+        environment:
+            SPICEDB_DATASTORE_ENGINE: memory
+            SPICEDB_GRPC_PRESHARED_KEY: ${SPICEDB_PRESHARED_KEY:-demo-spicedb-preshared-key}
+            SPICEDB_GRPC_MAX_CONN_AGE: 1s
+        healthcheck:
+            test: ["CMD", "grpc_health_probe", "-addr=localhost:50051"]
+            interval: 1s
+            timeout: 5s
+            retries: 20
+
+    spicedb-rotation-init:
+        image: authzed/zed:v1.2.1
+        profiles: ["test"]
+        command:
+            - schema
+            - write
+            - /schema.zed
+            - --endpoint
+            - ${SPICEDB_ROTATION_HOST:-spicedb-rotation}:50051
+            - --token
+            - ${SPICEDB_PRESHARED_KEY:-demo-spicedb-preshared-key}
+            - --insecure
+        volumes:
+            - ./spicedb/schema.zed:/schema.zed:ro
+
     # Runs every runbook of `runbooks/*.yml` against the live stack. Shared steps live
     # in `runbooks/lib/`, which the glob does not match. Each runbook creates its own
     # organization, so the order of the runbooks does not matter.

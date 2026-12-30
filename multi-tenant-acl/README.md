@@ -314,6 +314,7 @@ generate it first:
 ```bash
 pnpm install --frozen-lockfile
 pnpm run buf:generate
+pnpm test
 ```
 
 Start the stack. It builds the image and waits until every service is healthy and every
@@ -339,6 +340,23 @@ IDs and mount only the test files:
 docker compose run --rm --no-deps -T -v "$PWD/tests:/app/tests:ro" app \
   node --test --test-reporter=spec 'tests/integration/*.test.ts' </dev/null
 ```
+
+The demo gives SpiceDB gRPC connections a maximum age of ten minutes to reduce
+rotation during the runbooks. Longer sessions can still rotate. Use the separate
+rotation test to exercise that transition.
+
+```bash
+scripts/rotation-check.sh
+```
+
+The script starts a second SpiceDB instance with the same schema, an in-memory
+datastore and a one-second connection lifetime. It removes that instance on exit.
+The test waits for a successful HTTP/2 `GOAWAY` between calls and counts actual
+streams and sessions. It writes one owner, checks access, expects `INVALID_ARGUMENT`
+for a malformed write, reads the unchanged owner, deletes the relationship and
+checks that access is gone. Each operation must open exactly one stream on a new
+session. This checks graceful rotation between calls. It does not force a reset
+during a write.
 
 The Multi-tenant ACL E2E workflow runs these tests before the runbooks. It prints
 summaries and uploads container status on failure. Keep raw test and service logs

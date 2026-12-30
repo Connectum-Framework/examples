@@ -66,6 +66,24 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run buf:generate
 
+      - name: Run unit tests
+        run: |
+          summary="$RUNNER_TEMP/acl-unit.txt"
+          # A passing file with no individual tests must fail on its own.
+          for file in tests/unit/*.test.ts; do
+            test -s "$file"
+            printf 'Running %s\n' "$file"
+            node --test --test-reporter=spec "$file" 2>&1 |
+              grep -oE '^ℹ (tests|pass|fail|skipped|todo|cancelled) [0-9]+$|^✔ tests/unit/' |
+              tee "$summary"
+            if grep -q '^✔ tests/' "$summary"; then exit 1; fi
+            grep -Eq '^ℹ pass [1-9][0-9]*$' "$summary"
+            grep -Fxq 'ℹ fail 0' "$summary"
+            grep -Fxq 'ℹ skipped 0' "$summary"
+            grep -Fxq 'ℹ todo 0' "$summary"
+            grep -Fxq 'ℹ cancelled 0' "$summary"
+          done
+
       - name: Validate the access model
         # The same zed version the compose file uses to write the schema. Checks the
         # permission matrix of spicedb/schema.validation.yaml without any service.
@@ -91,6 +109,20 @@ jobs:
           grep -Fxq 'ℹ todo 0' "$summary"
           grep -Fxq 'ℹ cancelled 0' "$summary"
           grep -Fxq 'ℹ fail 0' "$summary"
+
+      - name: Check graceful SpiceDB connection rotation
+        run: |
+          summary="$RUNNER_TEMP/acl-rotation.txt"
+          scripts/rotation-check.sh 2>&1 |
+            grep -E '^ℹ ((tests|pass|fail|skipped|todo|cancelled) [0-9]+|Observed [0-9]+ sessions and [0-9]+ graceful rotations)$' |
+            tee "$summary"
+          grep -Fxq 'ℹ Observed 6 sessions and 6 graceful rotations' "$summary"
+          grep -Fxq 'ℹ tests 1' "$summary"
+          grep -Fxq 'ℹ pass 1' "$summary"
+          grep -Fxq 'ℹ fail 0' "$summary"
+          grep -Fxq 'ℹ skipped 0' "$summary"
+          grep -Fxq 'ℹ todo 0' "$summary"
+          grep -Fxq 'ℹ cancelled 0' "$summary"
 
       - name: Runbooks
         # `--no-deps`: the finished one-shot services (bootstrap) must not be run
