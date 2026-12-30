@@ -15,7 +15,6 @@
 import { create } from "@bufbuild/protobuf";
 import type { Interceptor, Transport } from "@connectrpc/connect";
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
-import { createGrpcTransport } from "@connectrpc/connect-node";
 import type { ObjectReference, SubjectReference } from "#gen/vendor/authzed/api/v1/core_pb.ts";
 import {
     ObjectReferenceSchema,
@@ -41,6 +40,7 @@ import {
     WriteRelationshipsRequestSchema,
 } from "#gen/vendor/authzed/api/v1/permission_service_pb.ts";
 import { SchemaType } from "./names.ts";
+import { createRecoveringTransport } from "./transport.ts";
 
 /** Connection settings, read from the environment. */
 export interface SpiceDbConfig {
@@ -136,10 +136,7 @@ export function presharedKeyInterceptor(presharedKey: string): Interceptor {
 
 /** gRPC transport to SpiceDB that sends the preshared key on every call. */
 export function createSpiceDbTransport(config: SpiceDbConfig): Transport {
-    return createGrpcTransport({
-        baseUrl: config.endpoint,
-        interceptors: [presharedKeyInterceptor(config.presharedKey)],
-    });
+    return createRecoveringTransport(config.endpoint, presharedKeyInterceptor(config.presharedKey));
 }
 
 /**

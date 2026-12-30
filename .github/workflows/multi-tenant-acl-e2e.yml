@@ -69,6 +69,11 @@ jobs:
       - name: Run unit tests
         run: |
           summary="$RUNNER_TEMP/acl-unit.txt"
+          recovery=tests/unit/spiceDbRecovery.test.ts
+          if [[ ! -s "$recovery" ]]; then
+            echo "Missing or empty $recovery" >&2
+            exit 1
+          fi
           # A passing file with no individual tests must fail on its own.
           for file in tests/unit/*.test.ts; do
             test -s "$file"
@@ -82,6 +87,12 @@ jobs:
             grep -Fxq 'ℹ skipped 0' "$summary"
             grep -Fxq 'ℹ todo 0' "$summary"
             grep -Fxq 'ℹ cancelled 0' "$summary"
+            # Node can silently omit a filtered case. Keep the recovery
+            # matrix complete without pinning the size of unrelated suites.
+            if [[ "$file" == "$recovery" ]]; then
+              grep -Fxq 'ℹ tests 22' "$summary"
+              grep -Fxq 'ℹ pass 22' "$summary"
+            fi
           done
 
       - name: Validate the access model

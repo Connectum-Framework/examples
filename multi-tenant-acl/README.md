@@ -225,6 +225,14 @@ writes and lists, an organization admin included. Nothing comes from a cache or 
 default. Authentication does not depend on SpiceDB, so a call without a token is still
 `UNAUTHENTICATED`. The server stays up and keeps answering health checks.
 
+During connection rotation, SpiceDB can refuse a new HTTP/2 stream before processing
+the request. Only a numeric `REFUSED_STREAM` reset before response headers allows
+the adapter to resend that single request once on a fresh connection, within the
+original deadline. Recovery requires a deadline and either a unary call or a
+server stream with one complete input message. A second refusal returns
+`UNAVAILABLE`. A lost response, `GOAWAY`
+alone or a gRPC status never triggers a resend. The database operation is never replayed.
+
 ## Consistency
 
 Every `CheckPermission`, `CheckBulkPermissions`, `LookupResources` and
