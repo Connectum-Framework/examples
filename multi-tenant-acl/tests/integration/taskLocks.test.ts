@@ -107,6 +107,86 @@ it("project deletion wins against a concurrent child insert without a deadlock",
     await db.delete(organizations).where(eq(organizations.id, organization.id));
 });
 
+it("project deletion can visit a child first without deadlocking a subtree deletion", async (t) => {
+    const { root, parent, organization } = await fixture();
+    const { task: child } = await taskClient.createTask({ parent, title: "Child" });
+    assert.ok(child);
+    const transaction = deleting.transaction.bind(deleting);
+    t.after(() => {
+        deleting.transaction = transaction;
+    });
+    const subtree = Promise.withResolvers<Code | undefined>();
+    deleting.transaction = (work) =>
+        transaction(async (tx) => {
+            // A project DELETE may visit the child before its parent. Pause at that
+            // point and let DeleteTask reach its first conflicting row lock.
+            await tx.select().from(projects).where(eq(projects.id, root.id)).for("update");
+            await tx.select().from(tasks).where(eq(tasks.id, child.id)).for("update");
+            subtree.resolve(
+                taskClient.deleteTask({ task: parent }).then(
+                    () => undefined,
+                    (error: unknown) => ConnectError.from(error).code,
+                ),
+            );
+            await waitForWaiter(tx);
+            return work(tx);
+        });
+    await projectClient.deleteProject({ project: root });
+    assert.equal(await subtree.promise, Code.NotFound);
+    assert.deepEqual(await db.select().from(projects).where(eq(projects.id, root.id)), []);
+    assert.deepEqual(await db.select().from(tasks).where(eq(tasks.projectId, root.id)), []);
+    assert.deepEqual(await links(root.id, "project"), []);
+    assert.deepEqual(await links(parent.id), []);
+    assert.deepEqual(await links(child.id), []);
+    await db.delete(organizations).where(eq(organizations.id, organization.id));
+});
+
+it("overlapping deletions lock ancestors first while a sibling deletion can finish", async (t) => {
+    const { root, parent, organization } = await fixture();
+    const { task: branch } = await taskClient.createTask({ parent, title: "Branch" });
+    assert.ok(branch);
+    const nested = { type: ObjectType.TASK, id: branch.id };
+    const { task: leaf } = await taskClient.createTask({ parent: nested, title: "Leaf" });
+    const { task: sibling } = await taskClient.createTask({ parent: root, title: "Sibling" });
+    assert.ok(leaf && sibling);
+    const transaction = db.transaction.bind(db);
+    t.after(() => {
+        db.transaction = transaction;
+    });
+    const outer = Promise.withResolvers<Code | undefined>();
+    db.transaction = (work) =>
+        transaction(async (tx) => {
+            await tx.select().from(projects).where(eq(projects.id, root.id)).for("key share");
+            await tx.select().from(tasks).where(eq(tasks.id, branch.id)).for("update");
+            db.transaction = (other) =>
+                transaction(async (concurrent) => {
+                    await concurrent.execute(sql`SET LOCAL lock_timeout = '5s'`);
+                    return other(concurrent);
+                });
+            outer.resolve(
+                taskClient.deleteTask({ task: parent }).then(
+                    () => undefined,
+                    (error: unknown) => ConnectError.from(error).code,
+                ),
+            );
+            await waitForWaiter(tx);
+            // The ancestor deletion must wait for Branch before touching Leaf.
+            await tx.select().from(tasks).where(eq(tasks.id, leaf.id)).for("update", { noWait: true });
+            await taskClient.deleteTask({ task: { type: ObjectType.TASK, id: sibling.id } });
+            assert.deepEqual(await links(sibling.id), []);
+            return work(tx);
+        });
+    await taskClient.deleteTask({ task: nested });
+    assert.equal(await outer.promise, undefined);
+    assert.deepEqual(await db.select().from(tasks).where(eq(tasks.projectId, root.id)), []);
+    for (const id of [parent.id, branch.id, leaf.id, sibling.id]) {
+        assert.deepEqual(await links(id), []);
+    }
+    assert.equal((await links(root.id, "project")).length, 1);
+    await projectClient.deleteProject({ project: root });
+    await db.delete(organizations).where(eq(organizations.id, organization.id));
+});
+
 it("a failed project deletion rolls back before the waiting child is created", async (t) => {
     const { root, parent, organization } = await fixture();
     const transaction = deleting.transaction.bind(deleting);
@@ -159,11 +239,16 @@ it("subtree deletion cleans two successive inserts while a sibling can still be 
         });
     const deleteSubtree: typeof db.transaction = (work) =>
         transaction(async (tx) => {
-            // Pause after the first locking statement. The first insert
+            // Pause after the first subtree lock pass. The first insert
             // has committed by now, so a client can discover the new leaf.
             const execute = tx.execute.bind(tx);
+            let projectLocked = false;
             tx.execute = new Proxy(execute, {
                 async apply(_target, _receiver, [query]) {
+                    if (!projectLocked) {
+                        projectLocked = true;
+                        return execute(query);
+                    }
                     tx.execute = execute;
                     const locked = await execute(query);
                     const [leaf] = await db.select().from(tasks).where(eq(tasks.parentTaskId, branch.id));

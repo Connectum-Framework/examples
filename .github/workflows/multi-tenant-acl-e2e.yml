@@ -85,8 +85,8 @@ jobs:
             tee "$summary"
           # Node can count a file with all tests filtered out as one passing test.
           if grep -q '^✔ tests/' "$summary"; then exit 1; fi
-          grep -Fxq 'ℹ tests 4' "$summary"
-          grep -Fxq 'ℹ pass 4' "$summary"
+          grep -Fxq 'ℹ tests 6' "$summary"
+          grep -Fxq 'ℹ pass 6' "$summary"
           grep -Fxq 'ℹ skipped 0' "$summary"
           grep -Fxq 'ℹ todo 0' "$summary"
           grep -Fxq 'ℹ cancelled 0' "$summary"

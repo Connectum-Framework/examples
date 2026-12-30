@@ -59,9 +59,9 @@ export const MAX_TASK_DEPTH = 5;
  */
 function subtreeCte(id: string) {
     return sql`WITH RECURSIVE subtree AS (
-        SELECT id FROM ${tasks} WHERE id = ${id}::uuid
+        SELECT id, 1 AS depth FROM ${tasks} WHERE id = ${id}::uuid
         UNION ALL
-        SELECT child.id FROM ${tasks} AS child JOIN subtree ON child.parent_task_id = subtree.id
+        SELECT child.id, subtree.depth + 1 FROM ${tasks} AS child JOIN subtree ON child.parent_task_id = subtree.id
     )`;
 }
 
@@ -283,6 +283,15 @@ export function createTaskService(deps: TaskServiceDeps): ServiceDefinition {
         async deleteTask(req) {
             const id = refId(req.task, SchemaType.task, "task");
             const removed = await db.transaction(async (tx) => {
+                // Exclude DeleteProject before touching any task. Other subtree
+                // deletions and creators can share this project lock.
+                const project = await tx.execute(sql`
+                    SELECT id FROM ${projects}
+                    WHERE id = (SELECT project_id FROM ${tasks} WHERE id = ${id}::uuid)
+                    FOR KEY SHARE
+                `);
+                if (project.length === 0) return [];
+
                 // A child committed while FOR UPDATE waits is invisible to that statement.
                 // It can itself become a parent before DELETE, leaving a cascaded grandchild
                 // outside RETURNING. Revisit the subtree with fresh READ COMMITTED snapshots.
@@ -290,9 +299,13 @@ export function createTaskService(deps: TaskServiceDeps): ServiceDefinition {
                 // every potential parent was already locked before this snapshot.
                 let count = 0;
                 while (true) {
-                    const locked = await tx.execute(
-                        sql`${subtreeCte(id)} SELECT id FROM ${tasks} WHERE id IN (SELECT id FROM subtree) FOR UPDATE`,
-                    );
+                    // Overlapping subtrees share a root. Both deletions must
+                    // reach it before locking any of its descendants.
+                    const locked = await tx.execute(sql`
+                        ${subtreeCte(id)}
+                        SELECT t.id FROM ${tasks} AS t JOIN subtree ON subtree.id = t.id
+                        ORDER BY subtree.depth, t.id FOR UPDATE OF t
+                    `);
                     if (locked.length === count) break;
                     count = locked.length;
                 }
