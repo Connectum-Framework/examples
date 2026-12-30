@@ -90,8 +90,8 @@ jobs:
             # Node can silently omit a filtered case. Keep the recovery
             # matrix complete without pinning the size of unrelated suites.
             if [[ "$file" == "$recovery" ]]; then
-              grep -Fxq 'ℹ tests 22' "$summary"
-              grep -Fxq 'ℹ pass 22' "$summary"
+              grep -Fxq 'ℹ tests 25' "$summary"
+              grep -Fxq 'ℹ pass 25' "$summary"
             fi
           done
 

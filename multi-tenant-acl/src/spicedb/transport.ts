@@ -85,9 +85,19 @@ export function createRecoveringTransport(baseUrl: string, authenticate: Interce
                     const manager = fresh ?? shared;
                     remaining();
                     if ((await manager.connect()) === "error") throw manager.error();
-                    // The connection handshake consumes part of the RPC deadline.
-                    const ms = remaining();
-                    if (ms !== undefined) headers["grpc-timeout"] = `${ms}m`;
+                    remaining();
+                    // request() can reconnect again. Connect-ES 2.3.0 and 2.4.1 read
+                    // headers after that wait, immediately before opening the stream.
+                    // Keep the reconnect tests when upgrading this dependency.
+                    const key = deadline === undefined ? "content-type" : "grpc-timeout";
+                    const original = headers[key];
+                    Object.defineProperty(headers, key, {
+                        enumerable: true,
+                        get() {
+                            const ms = remaining();
+                            return ms === undefined ? original : `${ms}m`;
+                        },
+                    });
                     const stream = await manager.request(method, path, headers, options);
                     if (fresh) {
                         freshStreamOpened = true;

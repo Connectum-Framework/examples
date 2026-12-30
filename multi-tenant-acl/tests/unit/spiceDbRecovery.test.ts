@@ -245,7 +245,9 @@ test("an already canceled call opens no connection", async (t) => {
     assert.equal(sessions.length, 0);
 });
 
-test("cancellation during connection setup prevents late headers on the shared session", async (t) => {
+test("cancellation during connection setup prevents late headers on the shared session", {
+    timeout: 5000,
+}, async (t) => {
     const controller = new AbortController();
     const { client, requests, sessions } = await fixture(t, success);
     const connect = Http2SessionManager.prototype.connect;
@@ -271,6 +273,71 @@ test("cancellation during connection setup prevents late headers on the shared s
     await client.deleteRelationships(input, options);
     assert.equal(sessions.length, 1);
     assert.equal(sessions[0].state.lastProcStreamID, 1);
+    assert.equal(requests.length, 1);
+});
+
+for (const timeoutMs of [options.timeoutMs, undefined]) {
+    test(`cancellation while request reconnects never sends late headers (timeoutMs=${timeoutMs})`, {
+        timeout: 5000,
+    }, async (t) => {
+        const controller = new AbortController();
+        const { client, sessions, requests, server } = await fixture(t, success);
+        const received: number[] = [];
+        server.on("stream", (stream) => received.push(stream.id ?? -1));
+        const request = Http2SessionManager.prototype.request;
+        const reconnected = Promise.withResolvers<void>();
+        t.mock.method(
+            Http2SessionManager.prototype,
+            "request",
+            async function (this: Http2SessionManager, ...args: Parameters<typeof request>) {
+                this.abort();
+                const pending = request.apply(this, args);
+                controller.abort();
+                try {
+                    return await pending;
+                } finally {
+                    reconnected.resolve();
+                }
+            },
+            { times: 1 },
+        );
+        await assert.rejects(client.deleteRelationships(input, { timeoutMs, signal: controller.signal }), {
+            code: Code.Canceled,
+        });
+        await reconnected.promise;
+        await client.deleteRelationships(input, { timeoutMs });
+        assert.deepEqual(received, [1]);
+        assert.equal(sessions.at(-1)?.state.lastProcStreamID, 1);
+        assert.equal(requests.length, 1);
+        assert.equal(requests[0].headers["content-type"], "application/grpc+proto");
+        if (timeoutMs === undefined) assert.equal(requests[0].headers["grpc-timeout"], undefined);
+    });
+}
+
+test("a deadline reached while the recovery request reconnects prevents a late write", async (t) => {
+    const { client, requests, server } = await fixture(t, (stream, n) => {
+        if (n === 1) stream.close(REFUSED);
+        else success(stream);
+    });
+    const received: number[] = [];
+    server.on("stream", (stream) => received.push(stream.id ?? -1));
+    const request = Http2SessionManager.prototype.request;
+    let attempts = 0;
+    t.mock.method(
+        Http2SessionManager.prototype,
+        "request",
+        function (this: Http2SessionManager, ...args: Parameters<typeof request>) {
+            if (++attempts === 1) return request.apply(this, args);
+            this.abort();
+            const pending = request.apply(this, args);
+            const expired = performance.now() + options.timeoutMs;
+            t.mock.method(performance, "now", () => expired);
+            return pending;
+        },
+    );
+    await assert.rejects(client.deleteRelationships(input, options), { code: Code.DeadlineExceeded });
+    assert.equal(attempts, 2);
+    assert.deepEqual(received, [1]);
     assert.equal(requests.length, 1);
 });
 

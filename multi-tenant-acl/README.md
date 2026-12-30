@@ -230,8 +230,14 @@ the request. Only a numeric `REFUSED_STREAM` reset before response headers allow
 the adapter to resend that single request once on a fresh connection, within the
 original deadline. Recovery requires a deadline and either a unary call or a
 server stream with one complete input message. A second refusal returns
-`UNAVAILABLE`. A lost response, `GOAWAY`
-alone or a gRPC status never triggers a resend. The database operation is never replayed.
+`UNAVAILABLE`. A lost response, `GOAWAY` alone or a gRPC status never triggers a
+resend. The database operation is never replayed.
+
+Connect-ES 2.3.0 and 2.4.1 read the outgoing headers after reconnecting inside
+`Http2SessionManager.request()`. The adapter uses that last read to check cancellation
+and refresh `grpc-timeout`. This timing is implementation-specific. Run
+`node --test tests/unit/spiceDbRecovery.test.ts` after proto generation when
+upgrading Connect-ES to catch any change that allows late requests.
 
 ## Consistency
 
