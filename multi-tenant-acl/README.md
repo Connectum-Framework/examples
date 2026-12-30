@@ -20,8 +20,9 @@ The example shows:
 - fail-closed behavior: an undeclared method, or an unreachable SpiceDB, never ends in
   access.
 
-Everything is verified end to end by [runn](https://github.com/k1low/runn) scenarios
-against the running stack. The stack holds demo secrets only and is meant for a laptop.
+Node integration tests check concurrent writes, rollback and identity rejection against
+Postgres and SpiceDB. [runn](https://github.com/k1low/runn) scenarios exercise the gRPC
+API with tokens from Zitadel. The stack uses demo credentials for local testing.
 
 ## Domain
 
@@ -308,7 +309,7 @@ Zitadel protos from GitHub.
 generate it first:
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm run buf:generate
 ```
 
@@ -327,6 +328,19 @@ not published: it serves only the instance whose external domain matches the `Ho
 header, and its tokens carry `http://zitadel:8080` as `iss`, so every client runs inside
 the Compose network.
 
+With the demo stack running, test concurrent creation, deletion, rollback and rejection
+of invalid identities against Postgres and SpiceDB. The tests use fresh organization
+IDs and mount only the test files:
+
+```bash
+docker compose run --rm --no-deps -T -v "$PWD/tests:/app/tests:ro" app \
+  node --test --test-reporter=spec 'tests/integration/*.test.ts' </dev/null
+```
+
+The Multi-tenant ACL E2E workflow runs these tests before the runbooks. It prints
+summaries and uploads container status on failure. Keep raw test and service logs
+local because failed requests can include credentials.
+
 Run all runbooks:
 
 ```bash
@@ -344,14 +358,6 @@ surviving project as a control:
 
 ```bash
 scripts/subtree-relationships-check.sh
-```
-
-With the demo stack running, test concurrent creation, deletion, rollback and rejection
-of invalid identities against Postgres and SpiceDB. The tests use fresh organization
-IDs and mount only the test files:
-
-```bash
-docker compose run --rm --no-deps -T -v "$PWD/tests:/app/tests:ro" app node --test tests/integration/*.test.ts
 ```
 
 Run the outage scenario. It stops and starts SpiceDB, which a runn container cannot do,

@@ -2,17 +2,16 @@ name: Multi-tenant ACL E2E
 
 # Runs the multi-tenant-acl example end to end: its whole compose stack (Zitadel,
 # SpiceDB, Postgres and the task board server, built from the example's Dockerfile),
-# the access-model check and every runn runbook against it.
+# the access model, the Node integration tests, and every runn runbook.
 #
 # Neither Broker E2E nor Container E2E can see this stack. The image build in
 # container-e2e.yml proves the image builds; nothing there starts Zitadel or SpiceDB,
 # and the access rules only mean something against the real identity provider and the
-# real access graph. The steps run in the order that fails fastest: the schema check
-# needs no stack, then the stack, then the runbooks, then the SpiceDB outage scenario
-# (which stops and starts SpiceDB and so must run last).
+# real access graph. Run the outage scenario last because it stops SpiceDB.
 #
-# Compose logs are uploaded on failure: a service that exits leaves no other trace in
-# the job. The stack holds demo secrets only (see the example's `.env.example`).
+# Failed assertions, service logs and container commands can include tokens or keys.
+# Publish only test summaries and container states. Bash pipefail preserves failures
+# even when the last line of a failing run matches a summary filter.
 
 on:
   pull_request:
@@ -48,13 +47,14 @@ jobs:
       PNPM_VERSION: "12.4.1"
     defaults:
       run:
+        shell: bash
         working-directory: multi-tenant-acl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "25.2.0"
 
@@ -72,38 +72,73 @@ jobs:
         run: docker run --rm -v "$PWD/spicedb:/s" authzed/zed:v1.2.1 validate /s/schema.validation.yaml
 
       - name: Start the stack and wait until every service is healthy
-        run: docker compose up -d --build --wait --wait-timeout 600
+        run: docker compose up -d --build --wait --wait-timeout 600 >/dev/null 2>&1
+
+      - name: Check authenticated writes and concurrent transactions
+        run: |
+          test -s tests/integration/taskLocks.test.ts
+          test -s tests/integration/authenticatedWrite.test.ts
+          summary="$RUNNER_TEMP/acl-integration.txt"
+          docker compose run --rm --no-deps -T -v "$PWD/tests:/app/tests:ro" app \
+            node --test --test-reporter=spec 'tests/integration/*.test.ts' </dev/null 2>&1 |
+            grep -oE '^ℹ (tests|pass|fail|skipped|todo|cancelled) [0-9]+$|^✔ tests/integration/(taskLocks|authenticatedWrite)\.test\.ts' |
+            tee "$summary"
+          # Node can count a file with all tests filtered out as one passing test.
+          if grep -q '^✔ tests/' "$summary"; then exit 1; fi
+          grep -Fxq 'ℹ tests 4' "$summary"
+          grep -Fxq 'ℹ pass 4' "$summary"
+          grep -Fxq 'ℹ skipped 0' "$summary"
+          grep -Fxq 'ℹ todo 0' "$summary"
+          grep -Fxq 'ℹ cancelled 0' "$summary"
+          grep -Fxq 'ℹ fail 0' "$summary"
 
       - name: Runbooks
         # `--no-deps`: the finished one-shot services (bootstrap) must not be run
         # again. `-T` and the closed stdin: no TTY in CI, and runn must not wait on one.
-        run: docker compose --profile test run --rm --no-deps -T runn </dev/null
+        run: |
+          # Only outage.yml skips this phase. Its three phases run separately below.
+          books=(runbooks/*.yml)
+          test "${#books[@]}" -gt 1
+          test -s runbooks/outage.yml
+          summary="$RUNNER_TEMP/acl-runbooks.txt"
+          docker compose --profile test run --rm --no-deps -T runn </dev/null 2>&1 |
+            grep -E '^[0-9]+ scenarios?, [0-9]+ skipped, [0-9]+ failures?$|^ +Failure step \(/runbooks/([0-9]{2}-[a-z-]+|outage)\.yml\):$' |
+            tee "$summary"
+          grep -Fxq "${#books[@]} scenarios, 1 skipped, 0 failures" "$summary"
 
       - name: Relationships of a deleted subtree
         # Runbook 15 wrote the ids it deleted to the state volume. The API cannot show that
         # the grants went with them, so this asks SpiceDB itself; it needs the stack, and
         # the runbooks must have run.
-        run: scripts/subtree-relationships-check.sh
+        run: scripts/subtree-relationships-check.sh 2>&1 | grep -Fx '== subtree relationship check passed'
 
       - name: Outage scenario
-        run: scripts/outage-check.sh
+        run: |
+          summary="$RUNNER_TEMP/acl-outage.txt"
+          scripts/outage-check.sh 2>&1 |
+            grep -E '^(== (phase: (prepare|outage|recover)|outage scenario passed)|[0-9]+ scenarios?, [0-9]+ skipped, [0-9]+ failures?)$|^ +Failure step \(/runbooks/([0-9]{2}-[a-z-]+|outage)\.yml\):$' |
+            tee "$summary"
+          test "$(grep -Fxc '1 scenario, 0 skipped, 0 failures' "$summary")" -eq 3
+          grep -Fxq '== phase: prepare' "$summary"
+          grep -Fxq '== phase: outage' "$summary"
+          grep -Fxq '== phase: recover' "$summary"
+          grep -Fxq '== outage scenario passed' "$summary"
 
-      - name: Container status and logs on failure
+      - name: Container status on failure
         if: failure()
         run: |
-          docker compose --profile test ps -a
-          docker compose --profile test logs --no-color --tail 300 > compose-logs.txt 2>&1
-          tail -n 300 compose-logs.txt
+          docker compose --profile test ps -a --format '{{.Service}} {{.State}} {{.Health}} {{.ExitCode}}' \
+            2>/dev/null | tee compose-status.txt
 
-      - name: Upload the compose logs on failure
+      - name: Upload container status on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: multi-tenant-acl-compose-logs
-          path: multi-tenant-acl/compose-logs.txt
+          name: multi-tenant-acl-compose-status
+          path: multi-tenant-acl/compose-status.txt
           if-no-files-found: ignore
           retention-days: 7
 
       - name: Stop the stack
         if: always()
-        run: docker compose --profile test down -v
+        run: docker compose --profile test down -v >/dev/null 2>&1
