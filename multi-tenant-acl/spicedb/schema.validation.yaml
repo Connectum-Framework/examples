@@ -1,0 +1,195 @@
+schemaFile: schema.zed
+relationships: |-
+    organization:acme#admin@user:alice
+    organization:acme#member@user:bob
+    organization:acme#member@user:carol
+    organization:acme#member@user:gina
+    organization:acme#member@user:hank
+    organization:acme#member@user:iris
+    organization:acme#member@user:jack
+    organization:acme#member@user:kate
+    organization:acme#member@user:leo
+    organization:acme#member@user:mia
+    organization:acme#member@user:nora
+    organization:acme#member@user:olga
+    organization:acme#member@user:pam
+    organization:acme#member@user:quinn
+    organization:globex#admin@user:zoe
+    organization:initech#owner@user:oscar
+    organization:initech#admin@user:ivy
+    organization:initech#member@user:ned
+    project:p3#organization@organization:initech
+    task:v1#organization@organization:initech
+    task:v1#parent@project:p3
+    organization:globex#member@user:dave
+    team:dev#organization@organization:acme
+    team:dev#member@user:bob
+    team:ops#organization@organization:acme
+    team:ops#member@user:erin
+    team:globex_crew#organization@organization:globex
+    team:globex_crew#member@user:dave
+    project:p1#organization@organization:acme
+    task:t1#organization@organization:acme
+    task:t1#parent@project:p1
+    task:t2#organization@organization:acme
+    task:t2#parent@task:t1
+    task:t3#organization@organization:acme
+    task:t3#parent@task:t2
+    project:p2#organization@organization:acme
+    task:u1#organization@organization:acme
+    task:u1#parent@project:p2
+    project:g1#organization@organization:globex
+    project:p1#viewer@user:carol
+    project:p1#viewer_tree@user:gina
+    task:t2#viewer@user:hank
+    task:t2#worker@user:iris
+    task:t2#worker_plus@user:jack
+    task:t2#editor@user:kate
+    task:t3#viewer@user:mia
+    task:t1#worker@team:dev#member
+    project:p2#editor@user:nora
+    project:p2#editor_tree@user:olga
+    task:t2#worker_tree@user:pam
+    task:t2#worker_plus_tree@user:quinn
+    project:p1#editor@user:erin
+    project:p1#editor@team:ops#member
+    project:p1#editor@user:dave
+    project:p1#viewer@team:globex_crew#member
+assertions:
+    assertTrue:
+        # Admin has full access everywhere in the organization, descendants included.
+        - project:p1#full@user:alice
+        - task:t3#full@user:alice
+        - task:u1#full_nested@user:alice
+
+        # READ, WORK, WORK with children, FULL on one task, each strictly above the previous.
+        - task:t2#view@user:hank
+        - task:t2#view@user:iris
+        - task:t2#work@user:iris
+        - task:t2#work@user:jack
+        - task:t2#create_child@user:jack
+        - task:t2#view@user:kate
+        - task:t2#work@user:kate
+        - task:t2#create_child@user:kate
+        - task:t2#full@user:kate
+
+        # A local grant on a project applies to the project only.
+        - project:p1#view@user:carol
+        # A nested grant on a project reaches every descendant (the API allows 5 levels of tasks).
+        - project:p1#view@user:gina
+        - task:t1#view@user:gina
+        - task:t2#view@user:gina
+        - task:t3#view@user:gina
+        # Nested WORK and nested WORK-with-children on a task reach its descendants.
+        - task:t3#work@user:pam
+        - task:t3#create_child@user:quinn
+
+        # A task grant deep in the tree needs no access to the parents.
+        - task:t3#view@user:mia
+
+        # Team grant: a member of the team gets the access.
+        - task:t1#work@user:bob
+
+        # FULL: local does not hand out the subtree, nested does.
+        - project:p2#full@user:nora
+        - project:p2#full@user:olga
+        - project:p2#full_nested@user:olga
+        - task:u1#full@user:olga
+        - task:u1#full_nested@user:olga
+        - project:p2#full_nested@user:alice
+
+        # The owner has every right of an admin: the organization checks, and full access
+        # (nested included) to every project and task, with no admin relation of its own.
+        - organization:initech#is_admin@user:oscar
+        - organization:initech#is_member@user:oscar
+        - project:p3#full@user:oscar
+        - project:p3#full_nested@user:oscar
+        - task:v1#full@user:oscar
+        - task:v1#full_nested@user:oscar
+        # The admin and the owner are equal in rights.
+        - organization:initech#is_admin@user:ivy
+        - project:p3#full_nested@user:ivy
+        - organization:initech#is_member@user:ned
+    assertFalse:
+        # A plain member is not an admin, and the owner relation does not leak to others.
+        - organization:initech#is_admin@user:ned
+        - project:p3#view@user:ned
+        - task:v1#view@user:ned
+
+        # The owner of one organization has nothing in another.
+        - organization:acme#is_member@user:oscar
+        - organization:acme#is_admin@user:oscar
+        - project:p1#view@user:oscar
+        - project:p1#full@user:oscar
+        - task:t3#full@user:oscar
+        - project:p3#view@user:alice
+        - project:p3#full@user:alice
+
+        # A member without any grant sees nothing.
+        - project:p1#view@user:leo
+        - task:t1#view@user:leo
+        - task:u1#view@user:leo
+
+        # A local project grant does not reach tasks.
+        - task:t1#view@user:carol
+
+        # Levels do not leak upward.
+        - task:t2#work@user:hank
+        - task:t2#create_child@user:hank
+        - task:t2#create_child@user:iris
+        - task:t2#full@user:iris
+        - task:t2#full@user:jack
+        - task:t2#full_nested@user:kate
+
+        # The deep grant does not open the parents.
+        - task:t2#view@user:mia
+        - task:t1#view@user:mia
+        - project:p1#view@user:mia
+        - task:t3#work@user:mia
+
+        # Nested WORK on t2 does not reach the parent.
+        - task:t1#work@user:pam
+        - task:t2#create_child@user:pam
+        - task:t3#full@user:quinn
+
+        # Team grant: a user who is not in the team gets nothing.
+        - task:t1#work@user:leo
+        - task:t1#work@user:carol
+
+        # Local FULL on a project cannot hand out the subtree and does not reach tasks.
+        - project:p2#full_nested@user:nora
+        - task:u1#full@user:nora
+        - task:u1#view@user:nora
+
+        # Tenant isolation: members of another organization see nothing, however many grants they hold.
+        - project:p1#view@user:dave
+        - project:p1#full@user:dave
+        - task:t1#view@user:dave
+        - project:p1#full@user:zoe
+        - task:t3#full@user:zoe
+        - project:g1#view@user:alice
+        - project:g1#full@user:alice
+
+        # A removed member keeps a direct FULL grant and a team grant and still sees nothing.
+        - project:p1#view@user:erin
+        - project:p1#full@user:erin
+        - task:t1#view@user:erin
+        - task:t3#view@user:erin
+
+        # An admin of another organization is not an admin here.
+        - project:p2#full@user:zoe
+validation:
+    task:t3#view:
+        - "[user:mia] is <organization:acme#member>/<task:t3#viewer>"
+        - "[user:gina] is <organization:acme#member>/<project:p1#viewer_tree>"
+        - "[user:pam] is <organization:acme#member>/<task:t2#worker_tree>"
+        - "[user:quinn] is <organization:acme#member>/<task:t2#worker_plus_tree>"
+        - "[user:alice] is <organization:acme#admin>"
+    task:t2#create_child:
+        - "[user:jack] is <organization:acme#member>/<task:t2#worker_plus>"
+        - "[user:kate] is <organization:acme#member>/<task:t2#editor>"
+        - "[user:quinn] is <organization:acme#member>/<task:t2#worker_plus_tree>"
+        - "[user:alice] is <organization:acme#admin>"
+    project:p2#full_nested:
+        - "[user:olga] is <organization:acme#member>/<project:p2#editor_tree>"
+        - "[user:alice] is <organization:acme#admin>"

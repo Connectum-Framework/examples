@@ -1,0 +1,14 @@
+version: v2
+modules:
+    # The example's own protos.
+    - path: proto
+    # connectum/auth/v1/options.proto (service_auth, method_auth, public), shipped
+    # inside @connectum/auth. Declared as a workspace module so the import in the
+    # service protos resolves. `pnpm install` must run before `buf generate`.
+    - path: node_modules/@connectum/auth/proto
+lint:
+    use:
+        - STANDARD
+breaking:
+    use:
+        - FILE

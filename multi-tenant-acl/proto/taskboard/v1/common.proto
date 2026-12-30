@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package taskboard.v1;
+
+// ObjectType names the kind of object an ObjectRef points at. It is also the
+// type name used by the access schema.
+enum ObjectType {
+  OBJECT_TYPE_UNSPECIFIED = 0;
+  OBJECT_TYPE_ORGANIZATION = 1;
+  OBJECT_TYPE_PROJECT = 2;
+  OBJECT_TYPE_TASK = 3;
+}
+
+// ObjectRef points at one object. Requests use it wherever the object may be of
+// several kinds (the parent of a new task is a project or a task), and wherever
+// the access rule needs to read the object from the request.
+message ObjectRef {
+  ObjectType type = 1;
+  string id = 2;
+}
+
+// AccessLevel is how much a grant allows on an object.
+enum AccessLevel {
+  ACCESS_LEVEL_UNSPECIFIED = 0;
+  // Read the object.
+  ACCESS_LEVEL_READ = 1;
+  // READ, plus change the task status and assignee.
+  ACCESS_LEVEL_WORK = 2;
+  // WORK, plus edit, delete and manage access.
+  ACCESS_LEVEL_FULL = 3;
+}
+
+// Subject is who receives a grant: one user or every member of one team.
+message Subject {
+  oneof kind {
+    // Identity-provider subject of the user.
+    string user_id = 1;
+    // Every current member of the team; joining the team gives the access and
+    // leaving it takes the access away.
+    string team_id = 2;
+  }
+}
+
+// Grant is one access grant as stored: a subject, a level and two flags.
+message Grant {
+  Subject subject = 1;
+  AccessLevel level = 2;
+  // Only valid with ACCESS_LEVEL_WORK: also allows creating child tasks.
+  bool can_add_children = 3;
+  // The grant applies to the object and every descendant, not to the object only.
+  bool include_nested = 4;
+}

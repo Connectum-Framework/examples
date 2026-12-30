@@ -1,0 +1,125 @@
+syntax = "proto3";
+
+package taskboard.v1;
+
+import "acl/v1/options.proto";
+import "connectum/auth/v1/options.proto";
+import "taskboard/v1/common.proto";
+
+// OrganizationService manages tenants and their members. An organization is the
+// tenant boundary: nothing inside one is reachable from another.
+service OrganizationService {
+  // Every caller reaching this service is already authenticated; the object
+  // rules below decide what each one may do.
+  option (connectum.auth.v1.service_auth) = {default_policy: "allow"};
+
+  // CreateOrganization creates an organization and makes the caller its owner.
+  rpc CreateOrganization(CreateOrganizationRequest) returns (CreateOrganizationResponse) {
+    option (acl.v1.method_acl) = {authenticated_only: true};
+  }
+
+  // ListMyOrganizations returns the organizations the caller belongs to.
+  rpc ListMyOrganizations(ListMyOrganizationsRequest) returns (ListMyOrganizationsResponse) {
+    option (acl.v1.method_acl) = {authenticated_only: true};
+  }
+
+  // AddMember adds a user to the organization (admin only). Adding an existing
+  // member again succeeds and may change the role. The role must be MEMBER or
+  // ADMIN: OWNER answers INVALID_ARGUMENT, and a call aimed at the owner answers
+  // FAILED_PRECONDITION.
+  rpc AddMember(AddMemberRequest) returns (AddMemberResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "is_admin"
+        ref_field: "organization"
+        object_types: "organization"
+      }
+    };
+  }
+
+  // RemoveMember removes a user from the organization (admin only). Grants the
+  // user still holds stay in place but stop working at once. The owner cannot be
+  // removed: that answers FAILED_PRECONDITION.
+  rpc RemoveMember(RemoveMemberRequest) returns (RemoveMemberResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "is_admin"
+        ref_field: "organization"
+        object_types: "organization"
+      }
+    };
+  }
+
+  // ListMembers returns the organization's members; any member may call it.
+  rpc ListMembers(ListMembersRequest) returns (ListMembersResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "is_member"
+        ref_field: "organization"
+        object_types: "organization"
+      }
+    };
+  }
+}
+
+message Organization {
+  string id = 1;
+  string name = 2;
+}
+
+// OrganizationRole is the standing of a user inside an organization.
+enum OrganizationRole {
+  ORGANIZATION_ROLE_UNSPECIFIED = 0;
+  ORGANIZATION_ROLE_MEMBER = 1;
+  // Full access to everything in the organization; manages members and teams.
+  ORGANIZATION_ROLE_ADMIN = 2;
+  // The creator of the organization: every right of an admin, and nobody can
+  // remove the owner or change the owner's role. Reported by ListMembers; it
+  // cannot be assigned through AddMember.
+  ORGANIZATION_ROLE_OWNER = 3;
+}
+
+message Member {
+  string user_id = 1;
+  OrganizationRole role = 2;
+}
+
+message CreateOrganizationRequest {
+  string name = 1;
+}
+
+message CreateOrganizationResponse {
+  Organization organization = 1;
+}
+
+message ListMyOrganizationsRequest {}
+
+message ListMyOrganizationsResponse {
+  repeated Organization organizations = 1;
+}
+
+message AddMemberRequest {
+  // Must be of type ORGANIZATION.
+  ObjectRef organization = 1;
+  string user_id = 2;
+  OrganizationRole role = 3;
+}
+
+message AddMemberResponse {}
+
+message RemoveMemberRequest {
+  // Must be of type ORGANIZATION.
+  ObjectRef organization = 1;
+  string user_id = 2;
+}
+
+message RemoveMemberResponse {}
+
+message ListMembersRequest {
+  // Must be of type ORGANIZATION.
+  ObjectRef organization = 1;
+}
+
+message ListMembersResponse {
+  repeated Member members = 1;
+}

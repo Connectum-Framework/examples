@@ -1,0 +1,37 @@
+desc: Access tokens of all six demo users
+# Included, never run on its own. After `include: lib/tokens.yml` under the key
+# `tokens`, `steps.tokens.<name>.bearer` is the Authorization header value and
+# `steps.tokens.<name>.sub` the user id of the demo user `<name>`.
+steps:
+    alice:
+        include:
+            path: token.yml
+            vars: { user: alice }
+    bob:
+        include:
+            path: token.yml
+            vars: { user: bob }
+    carol:
+        include:
+            path: token.yml
+            vars: { user: carol }
+    dave:
+        include:
+            path: token.yml
+            vars: { user: dave }
+    erin:
+        include:
+            path: token.yml
+            vars: { user: erin }
+    frank:
+        include:
+            path: token.yml
+            vars: { user: frank }
+    out:
+        bind:
+            alice: "{bearer: steps.alice.bearer, sub: steps.alice.sub, raw: steps.alice.raw}"
+            bob: "{bearer: steps.bob.bearer, sub: steps.bob.sub, raw: steps.bob.raw}"
+            carol: "{bearer: steps.carol.bearer, sub: steps.carol.sub, raw: steps.carol.raw}"
+            dave: "{bearer: steps.dave.bearer, sub: steps.dave.sub, raw: steps.dave.raw}"
+            erin: "{bearer: steps.erin.bearer, sub: steps.erin.sub, raw: steps.erin.raw}"
+            frank: "{bearer: steps.frank.bearer, sub: steps.frank.sub, raw: steps.frank.raw}"

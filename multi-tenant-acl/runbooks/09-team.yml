@@ -1,0 +1,202 @@
+desc: Team grants - joining the team gives the access, leaving takes it away
+# gRPC codes: OK 0, NOT_FOUND 5. Status numbers: TODO 1, IN_PROGRESS 2, DONE 3.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+            carol: steps.tokens.carol.bearer
+            carolId: steps.tokens.carol.sub
+            dave: steps.tokens.dave.bearer
+
+    org:
+        desc: alice creates the organization
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Teams }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ bobId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    carol_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ carolId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    project:
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Roadmap }
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+    task:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Shared work }
+        bind:
+            taskId: current.res.message.task.id
+        test: current.res.status == 0
+    team:
+        desc: alice creates the team
+        app:
+            taskboard.v1.TeamService/CreateTeam:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Crew }
+        bind:
+            teamId: current.res.message.team.id
+        test: current.res.status == 0 && current.res.message.team.organization_id == orgId && current.res.message.team.name == "Crew"
+    team_grant:
+        desc: The team holds WORK on the task
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { team_id: "{{ teamId }}" }, level: ACCESS_LEVEL_WORK },
+                    }
+        test: current.res.status == 0
+    grant_listed:
+        desc: The grant is stored with the team as its subject
+        app:
+            taskboard.v1.AccessService/ListGrants:
+                headers: { authorization: "{{ alice }}" }
+                message: { object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: |
+            current.res.status == 0
+            && len(current.res.message.grants) == 1
+            && current.res.message.grants[0].subject.team_id == teamId
+            && current.res.message.grants[0].level == 2
+
+    # -- Scenario: join and leave a team -----------------------------------------------------------------
+    before_joining:
+        desc: bob is not in the team yet, so the task is hidden from him
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, status: TASK_STATUS_IN_PROGRESS }
+        test: current.res.status == 5
+    join:
+        desc: alice adds bob to the team
+        app:
+            taskboard.v1.TeamService/AddTeamMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        team_id: "{{ teamId }}",
+                        user_id: "{{ bobId }}",
+                    }
+        test: current.res.status == 0
+    after_joining:
+        desc: bob sets the status through the team grant
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, status: TASK_STATUS_IN_PROGRESS }
+        test: current.res.status == 0 && current.res.message.task.status == 2
+    outsider_still_hidden:
+        desc: carol, who is not in the team, still gets NOT_FOUND
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, status: TASK_STATUS_DONE }
+        test: current.res.status == 5
+    team_gives_work_only:
+        desc: The team grant is WORK, so a team member cannot edit the task
+        app:
+            taskboard.v1.TaskService/UpdateTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, title: Edited }
+        test: current.res.status == 7
+    leave:
+        desc: alice removes bob from the team
+        app:
+            taskboard.v1.TeamService/RemoveTeamMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        team_id: "{{ teamId }}",
+                        user_id: "{{ bobId }}",
+                    }
+        test: current.res.status == 0
+    after_leaving:
+        desc: bob tries again and gets NOT_FOUND
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, status: TASK_STATUS_DONE }
+        test: current.res.status == 5
+    after_leaving_read:
+        desc: bob cannot read the task either
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: current.res.status == 5
+    team_still_listed:
+        desc: The team and its grant stay, only the membership went
+        app:
+            taskboard.v1.TeamService/ListTeams:
+                headers: { authorization: "{{ bob }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" } }
+        test: current.res.status == 0 && len(current.res.message.teams) == 1 && current.res.message.teams[0].id == teamId
+
+    # -- A team of another organization is not reachable from this one -------------------------------------
+    org_b:
+        desc: dave creates a second organization with a team
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ dave }}" }
+                message: { name: Other teams }
+        bind:
+            orgB: current.res.message.organization.id
+        test: current.res.status == 0
+    team_b:
+        app:
+            taskboard.v1.TeamService/CreateTeam:
+                headers: { authorization: "{{ dave }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgB }}" }, name: Foreign crew }
+        bind:
+            teamB: current.res.message.team.id
+        test: current.res.status == 0
+    foreign_team_member:
+        desc: alice names the team of B inside A and gets NOT_FOUND
+        app:
+            taskboard.v1.TeamService/AddTeamMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        team_id: "{{ teamB }}",
+                        user_id: "{{ bobId }}",
+                    }
+        test: current.res.status == 5

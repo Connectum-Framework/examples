@@ -1,0 +1,190 @@
+desc: Idempotent grant management - a repeated grant is stored once, revoking a missing grant succeeds
+# gRPC codes: OK 0. Level numbers: READ 1, WORK 2, FULL 3.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+            carol: steps.tokens.carol.bearer
+            carolId: steps.tokens.carol.sub
+
+    org:
+        desc: alice creates the organization
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Idempotency }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ bobId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    carol_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ carolId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    project:
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Roadmap }
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+    task:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Shared }
+        bind:
+            taskId: current.res.message.task.id
+        test: current.res.status == 0
+
+    # -- Scenario: grant twice ---------------------------------------------------------------------------
+    grant_first:
+        desc: The FULL holder (the admin) sends the grant
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant:
+                            { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_WORK, can_add_children: true },
+                    }
+        test: current.res.status == 0
+    grant_second:
+        desc: The very same grant again
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant:
+                            { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_WORK, can_add_children: true },
+                    }
+        test: current.res.status == 0
+    listed_once:
+        desc: The list holds the grant once, with its level and flags
+        app:
+            taskboard.v1.AccessService/ListGrants:
+                headers: { authorization: "{{ alice }}" }
+                message: { object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: |
+            current.res.status == 0
+            && len(current.res.message.grants) == 1
+            && current.res.message.grants[0].subject.user_id == bobId
+            && current.res.message.grants[0].level == 2
+            && current.res.message.grants[0].can_add_children == true
+            && current.res.message.grants[0].include_nested == false
+
+    # -- Grants that differ are different grants ----------------------------------------------------------
+    grant_other_level:
+        desc: The same subject with another level is a second grant, listed separately
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    listed_twice:
+        desc: Two grants for bob now
+        app:
+            taskboard.v1.AccessService/ListGrants:
+                headers: { authorization: "{{ alice }}" }
+                message: { object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: |
+            current.res.status == 0
+            && len(current.res.message.grants) == 2
+            && count(current.res.message.grants, {#.subject.user_id == bobId}) == 2
+
+    # -- Revoking --------------------------------------------------------------------------------------------
+    revoke_first:
+        desc: The READ grant is revoked
+        app:
+            taskboard.v1.AccessService/RevokeAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    revoke_again:
+        desc: Revoking it again succeeds
+        app:
+            taskboard.v1.AccessService/RevokeAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    revoke_never_granted:
+        desc: Revoking a grant carol never had succeeds
+        app:
+            taskboard.v1.AccessService/RevokeAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ carolId }}" }, level: ACCESS_LEVEL_FULL },
+                    }
+        test: current.res.status == 0
+    other_grant_survives:
+        desc: Only the revoked grant went - the WORK grant is still there, and carol has none
+        app:
+            taskboard.v1.AccessService/ListGrants:
+                headers: { authorization: "{{ alice }}" }
+                message: { object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" } }
+        test: |
+            current.res.status == 0
+            && len(current.res.message.grants) == 1
+            && current.res.message.grants[0].level == 2
+            && current.res.message.grants[0].subject.user_id == bobId
+    bob_still_works:
+        desc: bob still has WORK
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }, status: TASK_STATUS_DONE }
+        test: current.res.status == 0 && current.res.message.task.status == 3
+    grant_again_after_revoke:
+        desc: A grant can be given again after a revoke
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0

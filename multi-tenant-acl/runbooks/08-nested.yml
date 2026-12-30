@@ -1,0 +1,232 @@
+desc: Nested inheritance - a grant without the flag applies to the object only, with the flag to every descendant
+# gRPC codes: OK 0, PERMISSION_DENIED 7, NOT_FOUND 5.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+            carol: steps.tokens.carol.bearer
+            carolId: steps.tokens.carol.sub
+            dave: steps.tokens.dave.bearer
+            daveId: steps.tokens.dave.sub
+
+    org:
+        desc: alice creates the organization
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Nesting }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ bobId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    carol_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ carolId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    dave_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ daveId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+
+    # The tree: project -> level1 -> level2 -> level3, plus a sibling of level1.
+    project:
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Roadmap }
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+    level1:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Level one }
+        bind:
+            level1: current.res.message.task.id
+        test: current.res.status == 0
+    level2:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ level1 }}" }, title: Level two }
+        bind:
+            level2: current.res.message.task.id
+        test: current.res.status == 0
+    level3:
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ level2 }}" }, title: Level three }
+        bind:
+            level3: current.res.message.task.id
+        test: current.res.status == 0
+    sibling:
+        desc: A second task directly under the project
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Sibling }
+        bind:
+            sibling: current.res.message.task.id
+        test: current.res.status == 0
+
+    bob_local:
+        desc: bob holds READ on the project, without include_nested
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    carol_nested:
+        desc: carol holds READ on the project, with include_nested
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" },
+                        grant:
+                            { subject: { user_id: "{{ carolId }}" }, level: ACCESS_LEVEL_READ, include_nested: true },
+                    }
+        test: current.res.status == 0
+    dave_nested_task:
+        desc: dave holds READ on level one, with include_nested
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ level1 }}" },
+                        grant: { subject: { user_id: "{{ daveId }}" }, level: ACCESS_LEVEL_READ, include_nested: true },
+                    }
+        test: current.res.status == 0
+
+    # -- Scenario: grant on the object only ---------------------------------------------------------
+    local_reads_project:
+        desc: Control - the local grant opens the project itself
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ bob }}" }
+                message: { project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" } }
+        test: current.res.status == 0
+    local_reads_task:
+        desc: bob reads a task of the project and gets NOT_FOUND
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ level1 }}" } }
+        test: current.res.status == 5
+    local_lists_tasks:
+        desc: The accessible tasks of bob are empty
+        app:
+            taskboard.v1.TaskService/ListAccessibleTasks:
+                headers: { authorization: "{{ bob }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" } }
+        test: current.res.status == 0 && len(current.res.message.tasks) == 0
+
+    # -- Scenario: grant including nested ------------------------------------------------------------
+    nested_reads_level1:
+        desc: carol reads the task one level below the project
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ level1 }}" } }
+        test: current.res.status == 0 && current.res.message.task.id == level1
+    nested_reads_level2:
+        desc: carol reads the task two levels below
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ level2 }}" } }
+        test: current.res.status == 0 && current.res.message.task.id == level2
+    nested_reads_level3:
+        desc: carol reads the task three levels below the project
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ level3 }}" } }
+        test: current.res.status == 0 && current.res.message.task.id == level3
+    nested_reads_sibling:
+        desc: carol reads the sibling too
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ sibling }}" } }
+        test: current.res.status == 0
+    nested_lists_all:
+        desc: carol's accessible tasks hold all four
+        app:
+            taskboard.v1.TaskService/ListAccessibleTasks:
+                headers: { authorization: "{{ carol }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" } }
+        test: |
+            current.res.status == 0
+            && len(current.res.message.tasks) == 4
+            && all([level1, level2, level3, sibling], {# in map(current.res.message.tasks, {#.id})})
+    nested_stays_read:
+        desc: The nested READ grant does not allow writing deep in the tree
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ level3 }}" }, status: TASK_STATUS_DONE }
+        test: current.res.status == 7
+
+    # -- A nested grant on a task reaches the subtree of that task only ------------------------------
+    task_nested_reads_level3:
+        desc: dave reads level three through the nested grant on level one
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ dave }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ level3 }}" } }
+        test: current.res.status == 0
+    task_nested_not_up:
+        desc: The nested grant on level one does not reach the project above it
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ dave }}" }
+                message: { project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" } }
+        test: current.res.status == 5
+    task_nested_not_sideways:
+        desc: Nor does it reach the sibling
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ dave }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ sibling }}" } }
+        test: current.res.status == 5

@@ -1,0 +1,344 @@
+desc: Grant levels - READ reads, WORK changes status and assignee, WORK with the flag adds children, FULL edits, grants and deletes
+# gRPC codes: OK 0, PERMISSION_DENIED 7, NOT_FOUND 5. Status numbers: TODO 1, IN_PROGRESS 2, DONE 3.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+            carol: steps.tokens.carol.bearer
+            carolId: steps.tokens.carol.sub
+            dave: steps.tokens.dave.bearer
+            daveId: steps.tokens.dave.sub
+            erin: steps.tokens.erin.bearer
+            erinId: steps.tokens.erin.sub
+            frank: steps.tokens.frank.bearer
+            frankId: steps.tokens.frank.sub
+
+    org:
+        desc: alice creates the organization
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Levels }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    bob_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ bobId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    carol_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ carolId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    dave_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ daveId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    erin_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ erinId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    frank_joins:
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" },
+                        user_id: "{{ frankId }}",
+                        role: ORGANIZATION_ROLE_MEMBER,
+                    }
+        test: current.res.status == 0
+    project:
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message: { organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }, name: Roadmap }
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+
+    # Four tasks, so each level is tried on its own object. The grants are on the task
+    # itself, with no nested flag.
+    read_task:
+        desc: A task bob holds READ on
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Read me }
+        bind:
+            readTask: current.res.message.task.id
+        test: current.res.status == 0
+    work_task:
+        desc: A task carol holds WORK on, without the add-children flag
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Work on me }
+        bind:
+            workTask: current.res.message.task.id
+        test: current.res.status == 0
+    parent_task:
+        desc: A task dave holds WORK on, with the add-children flag
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Add under me }
+        bind:
+            parentTask: current.res.message.task.id
+        test: current.res.status == 0
+    full_task:
+        desc: A task erin holds FULL on
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }, title: Manage me }
+        bind:
+            fullTask: current.res.message.task.id
+        test: current.res.status == 0
+    grant_read:
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ readTask }}" },
+                        grant: { subject: { user_id: "{{ bobId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    grant_work:
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ workTask }}" },
+                        grant: { subject: { user_id: "{{ carolId }}" }, level: ACCESS_LEVEL_WORK },
+                    }
+        test: current.res.status == 0
+    grant_work_children:
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ parentTask }}" },
+                        grant:
+                            { subject: { user_id: "{{ daveId }}" }, level: ACCESS_LEVEL_WORK, can_add_children: true },
+                    }
+        test: current.res.status == 0
+    grant_full:
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ fullTask }}" },
+                        grant: { subject: { user_id: "{{ erinId }}" }, level: ACCESS_LEVEL_FULL },
+                    }
+        test: current.res.status == 0
+
+    # -- Scenario: READ grant -------------------------------------------------------------
+    read_reads:
+        desc: The READ holder reads the task
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ readTask }}" } }
+        test: current.res.status == 0 && current.res.message.task.title == "Read me"
+    read_sets_status:
+        desc: The READ holder sets the status and is refused
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ readTask }}" }, status: TASK_STATUS_DONE }
+        test: current.res.status == 7
+    read_assigns:
+        desc: The READ holder assigns the task and is refused
+        app:
+            taskboard.v1.TaskService/Assign:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ readTask }}" }, assignee: "{{ bobId }}" }
+        test: current.res.status == 7
+    read_edits:
+        desc: The READ holder edits the task and is refused
+        app:
+            taskboard.v1.TaskService/UpdateTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ readTask }}" }, title: Edited }
+        test: current.res.status == 7
+    read_creates_child:
+        desc: The READ holder creates a child and is refused
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ readTask }}" }, title: Child }
+        test: current.res.status == 7
+    read_deletes:
+        desc: The READ holder deletes the task and is refused
+        app:
+            taskboard.v1.TaskService/DeleteTask:
+                headers: { authorization: "{{ bob }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ readTask }}" } }
+        test: current.res.status == 7
+    read_unchanged:
+        desc: The task is unchanged
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ readTask }}" } }
+        test: |
+            current.res.status == 0
+            && current.res.message.task.status == 1
+            && current.res.message.task.title == "Read me"
+            && current.res.message.task.assignee == ""
+
+    # -- Scenario: WORK grant without the flag ---------------------------------------------
+    work_sets_status:
+        desc: The WORK holder sets the status
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ workTask }}" }, status: TASK_STATUS_IN_PROGRESS }
+        test: current.res.status == 0 && current.res.message.task.status == 2
+    work_assigns:
+        desc: The WORK holder assigns the task
+        app:
+            taskboard.v1.TaskService/Assign:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ workTask }}" }, assignee: "{{ carolId }}" }
+        test: current.res.status == 0 && current.res.message.task.assignee == carolId
+    work_creates_child:
+        desc: The WORK holder creates a child and is refused
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ carol }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ workTask }}" }, title: Child }
+        test: current.res.status == 7
+    work_edits:
+        desc: The WORK holder edits the task and is refused
+        app:
+            taskboard.v1.TaskService/UpdateTask:
+                headers: { authorization: "{{ carol }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ workTask }}" }, title: Edited }
+        test: current.res.status == 7
+
+    # -- Scenario: WORK grant with the flag --------------------------------------------------
+    flag_creates_child:
+        desc: The WORK holder with the flag creates a child task
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ dave }}" }
+                message: { parent: { type: OBJECT_TYPE_TASK, id: "{{ parentTask }}" }, title: Child by dave }
+        bind:
+            childTask: current.res.message.task.id
+        test: |
+            current.res.status == 0
+            && current.res.message.task.parent_task_id == parentTask
+            && current.res.message.task.title == "Child by dave"
+    flag_sets_status:
+        desc: The WORK holder with the flag still sets statuses
+        app:
+            taskboard.v1.TaskService/SetStatus:
+                headers: { authorization: "{{ dave }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ parentTask }}" }, status: TASK_STATUS_DONE }
+        test: current.res.status == 0 && current.res.message.task.status == 3
+    flag_edits:
+        desc: The flag does not add editing
+        app:
+            taskboard.v1.TaskService/UpdateTask:
+                headers: { authorization: "{{ dave }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ parentTask }}" }, title: Edited }
+        test: current.res.status == 7
+    flag_child_is_local:
+        desc: A local grant does not reach the child task the holder just created
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ dave }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ childTask }}" } }
+        test: current.res.status == 5
+
+    # -- Scenario: FULL grant ------------------------------------------------------------------
+    full_edits:
+        desc: The FULL holder edits the task
+        app:
+            taskboard.v1.TaskService/UpdateTask:
+                headers: { authorization: "{{ erin }}" }
+                message:
+                    {
+                        task: { type: OBJECT_TYPE_TASK, id: "{{ fullTask }}" },
+                        title: Edited by erin,
+                        description: by the FULL holder,
+                    }
+        test: |
+            current.res.status == 0
+            && current.res.message.task.title == "Edited by erin"
+            && current.res.message.task.description == "by the FULL holder"
+    full_grants:
+        desc: The FULL holder grants READ on the task to another member
+        app:
+            taskboard.v1.AccessService/GrantAccess:
+                headers: { authorization: "{{ erin }}" }
+                message:
+                    {
+                        object: { type: OBJECT_TYPE_TASK, id: "{{ fullTask }}" },
+                        grant: { subject: { user_id: "{{ frankId }}" }, level: ACCESS_LEVEL_READ },
+                    }
+        test: current.res.status == 0
+    grantee_reads:
+        desc: The new READ holder reads the task
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ frank }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ fullTask }}" } }
+        test: current.res.status == 0 && current.res.message.task.title == "Edited by erin"
+    full_deletes:
+        desc: The FULL holder deletes the task
+        app:
+            taskboard.v1.TaskService/DeleteTask:
+                headers: { authorization: "{{ erin }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ fullTask }}" } }
+        test: current.res.status == 0
+    deleted_is_gone:
+        desc: The deleted task is gone, also for the admin
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ alice }}" }
+                message: { task: { type: OBJECT_TYPE_TASK, id: "{{ fullTask }}" } }
+        test: current.res.status == 5

@@ -1,0 +1,77 @@
+syntax = "proto3";
+
+package taskboard.v1;
+
+import "acl/v1/options.proto";
+import "connectum/auth/v1/options.proto";
+import "taskboard/v1/common.proto";
+
+// AccessService manages grants on projects and tasks. Every method needs FULL on
+// the object. Granting or revoking with include_nested needs FULL that itself
+// reaches the subtree (or organization admin); the handler enforces that extra
+// rule, because the declared permission alone cannot express it.
+service AccessService {
+  option (connectum.auth.v1.service_auth) = {default_policy: "allow"};
+
+  // GrantAccess gives a user or a team access to the object. Repeating the same
+  // grant succeeds and stores it once. The subject must belong to the object's
+  // organization.
+  rpc GrantAccess(GrantAccessRequest) returns (GrantAccessResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "full"
+        ref_field: "object"
+        object_types: ["project", "task"]
+      }
+    };
+  }
+
+  // RevokeAccess removes one grant. Revoking a grant that does not exist
+  // succeeds.
+  rpc RevokeAccess(RevokeAccessRequest) returns (RevokeAccessResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "full"
+        ref_field: "object"
+        object_types: ["project", "task"]
+      }
+    };
+  }
+
+  // ListGrants returns the grants stored on the object itself, not the access it
+  // inherits from ancestors.
+  rpc ListGrants(ListGrantsRequest) returns (ListGrantsResponse) {
+    option (acl.v1.method_acl) = {
+      check: {
+        permission: "full"
+        ref_field: "object"
+        object_types: ["project", "task"]
+      }
+    };
+  }
+}
+
+message GrantAccessRequest {
+  // Type PROJECT or TASK.
+  ObjectRef object = 1;
+  Grant grant = 2;
+}
+
+message GrantAccessResponse {}
+
+message RevokeAccessRequest {
+  // Type PROJECT or TASK.
+  ObjectRef object = 1;
+  Grant grant = 2;
+}
+
+message RevokeAccessResponse {}
+
+message ListGrantsRequest {
+  // Type PROJECT or TASK.
+  ObjectRef object = 1;
+}
+
+message ListGrantsResponse {
+  repeated Grant grants = 1;
+}

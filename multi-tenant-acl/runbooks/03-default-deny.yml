@@ -1,0 +1,120 @@
+desc: Default deny - a member without a grant sees no project or task, but can list the teams
+# gRPC codes: OK 0, NOT_FOUND 5.
+runners:
+    app:
+        addr: ${APP_ADDR}
+        tls: false
+steps:
+    tokens:
+        include: lib/tokens.yml
+    who:
+        bind:
+            alice: steps.tokens.alice.bearer
+            bob: steps.tokens.bob.bearer
+            bobId: steps.tokens.bob.sub
+
+    org:
+        desc: alice creates an organization
+        app:
+            taskboard.v1.OrganizationService/CreateOrganization:
+                headers: { authorization: "{{ alice }}" }
+                message: { name: Default deny }
+        bind:
+            orgId: current.res.message.organization.id
+        test: current.res.status == 0
+    project:
+        desc: alice creates a project
+        app:
+            taskboard.v1.ProjectService/CreateProject:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    name: Roadmap
+        bind:
+            projectId: current.res.message.project.id
+        test: current.res.status == 0
+    task:
+        desc: alice creates a task
+        app:
+            taskboard.v1.TaskService/CreateTask:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    parent: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }
+                    title: Draft the plan
+        bind:
+            taskId: current.res.message.task.id
+        test: current.res.status == 0
+    team:
+        desc: alice creates a team
+        app:
+            taskboard.v1.TeamService/CreateTeam:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    name: Crew
+        bind:
+            teamId: current.res.message.team.id
+        test: current.res.status == 0
+    bob_joins:
+        desc: alice adds bob as a member, with no grant of any kind
+        app:
+            taskboard.v1.OrganizationService/AddMember:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+                    user_id: "{{ bobId }}"
+                    role: ORGANIZATION_ROLE_MEMBER
+        test: current.res.status == 0
+
+    fresh_member_projects:
+        desc: The fresh member lists the projects and gets none
+        app:
+            taskboard.v1.ProjectService/ListProjects:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+        test: current.res.status == 0 && len(current.res.message.projects) == 0
+    fresh_member_tasks:
+        desc: The fresh member lists the accessible tasks and gets none
+        app:
+            taskboard.v1.TaskService/ListAccessibleTasks:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+        test: current.res.status == 0 && len(current.res.message.tasks) == 0
+    fresh_member_project:
+        desc: Reading the project by id answers NOT_FOUND
+        app:
+            taskboard.v1.ProjectService/GetProject:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    project: { type: OBJECT_TYPE_PROJECT, id: "{{ projectId }}" }
+        test: current.res.status == 5
+    fresh_member_task:
+        desc: Reading the task by id answers NOT_FOUND
+        app:
+            taskboard.v1.TaskService/GetTask:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    task: { type: OBJECT_TYPE_TASK, id: "{{ taskId }}" }
+        test: current.res.status == 5
+    fresh_member_teams:
+        desc: The fresh member still lists the teams of the organization
+        app:
+            taskboard.v1.TeamService/ListTeams:
+                headers: { authorization: "{{ bob }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+        test: |
+            current.res.status == 0
+            && len(current.res.message.teams) == 1
+            && current.res.message.teams[0].id == teamId
+            && current.res.message.teams[0].name == "Crew"
+    admin_sees_them:
+        desc: Control - the admin sees the project and the task the member cannot
+        app:
+            taskboard.v1.TaskService/ListAccessibleTasks:
+                headers: { authorization: "{{ alice }}" }
+                message:
+                    organization: { type: OBJECT_TYPE_ORGANIZATION, id: "{{ orgId }}" }
+        test: current.res.status == 0 && len(current.res.message.tasks) == 1 && current.res.message.tasks[0].id == taskId
